@@ -2,6 +2,7 @@ package repl
 
 import (
 	"bufio"
+	"encoding/json"
 	"strings"
 
 	"github.com/dmsRosa6/Chirp/core"
@@ -27,37 +28,65 @@ func handlePing(s *core.Session, args []string) error {
 	return s.Simple("PONG")
 }
 
+// CHANNEL <subject>: create a subject. Subjects must exist before anyone can
+// SUB to them or PUB to them.
 func handleChannel(s *core.Session, args []string) error {
-	return s.Simple("OK")
-}
-
-func handleDrop(s *core.Session, args []string) error {
-	return s.Simple("OK")
-}
-
-func handleGet(s *core.Session, args []string) error {
 	subject := args[0]
 	if err := grammar.ValidateSubject(subject); err != nil {
 		return s.Err(err.Error())
 	}
-	info, err := s.Broker().Get(subject)
-	if err != nil {
+	if err := s.Broker().AddSubject(subject); err != nil {
 		return s.Err(err.Error())
 	}
-	return s.Bulk(info[0].String())
-}
-
-func handlePub(s *core.Session, args []string) error {
-	subject, payload := args[0], args[1]
-	if err := grammar.ValidateSubject(subject); err != nil {
-		return s.Err(err.Error())
-	}
-	s.Broker().Publish(subject, payload)
 	return s.OK()
 }
 
+// DROP <subject>: delete a subject and every subscription on it. Takes a
+// concrete subject on purpose, so a pattern can never wipe several at once.
+func handleDrop(s *core.Session, args []string) error {
+	subject := args[0]
+	if err := grammar.ValidateSubject(subject); err != nil {
+		return s.Err(err.Error())
+	}
+	if err := s.Broker().DropSubject(subject); err != nil {
+		return s.Err(err.Error())
+	}
+	return s.OK()
+}
+
+// GET <pattern>: describe every subject the pattern covers, as a JSON array.
+func handleGet(s *core.Session, args []string) error {
+	pattern := args[0]
+	if err := grammar.ValidatePattern(pattern); err != nil {
+		return s.Err(err.Error())
+	}
+	info, err := s.Broker().Get(pattern)
+	if err != nil {
+		return s.Err(err.Error())
+	}
+	b, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return s.Err(err.Error())
+	}
+	return s.Bulk(string(b))
+}
+
+// PUB <pattern> <payload>: publish to every existing subject the pattern
+// covers. A pattern that covers nothing is an error (likely a typo).
+func handlePub(s *core.Session, args []string) error {
+	pattern, payload := args[0], args[1]
+	if err := grammar.ValidatePattern(pattern); err != nil {
+		return s.Err(err.Error())
+	}
+	if _, err := s.Broker().Publish(pattern, payload); err != nil {
+		return s.Err(err.Error())
+	}
+	return s.OK()
+}
+
+// SUB <subject> <sub_id> [group_id]: attach to one existing subject.
 func handleSub(s *core.Session, args []string) error {
-	pattern, subID := args[0], args[1]
+	subject, subID := args[0], args[1]
 	var groupID string
 	if len(args) == 3 {
 		groupID = args[2]
@@ -65,18 +94,19 @@ func handleSub(s *core.Session, args []string) error {
 			return s.Err(err.Error())
 		}
 	}
-	if err := grammar.ValidatePattern(pattern); err != nil {
+	if err := grammar.ValidateSubject(subject); err != nil {
 		return s.Err(err.Error())
 	}
 	if err := grammar.ValidateSubID(subID); err != nil {
 		return s.Err(err.Error())
 	}
-	if err := s.Broker().Subscribe(s, pattern, subID, groupID); err != nil {
+	if err := s.Broker().Subscribe(s, subject, subID, groupID); err != nil {
 		return s.Err(err.Error())
 	}
 	return s.OK()
 }
 
+// UNSUB <sub_id>
 func handleUnsub(s *core.Session, args []string) error {
 	if err := s.Broker().Unsubscribe(s, args[0]); err != nil {
 		return s.Err(err.Error())

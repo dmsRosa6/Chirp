@@ -11,9 +11,10 @@ type Node[T any] struct {
 
 // Stupid simple and opinionated Trie cause we dont need something complex in our use case.
 //
-// It stores values under dotted paths. In the broker the paths are
-// subscription patterns ("foo.bar", "foo.b*") and Match answers the
-// publish-time question: which stored patterns match this concrete subject?
+// Stored paths are always concrete subjects ("foo.bar"): they are created
+// explicitly and never contain the wildcard. Lookups come in two flavours:
+// FindOne is an exact path lookup, Match resolves a pattern ("foo.b*") to
+// every stored path it covers.
 //
 // The trie is not safe for concurrent use; the caller (the broker) locks.
 type Trie[T any] struct {
@@ -89,16 +90,19 @@ func (t *Trie[T]) Remove(path string) bool {
 	return true
 }
 
-// Match returns the values of every stored pattern that matches the concrete
-// subject.
+// Match returns the values of every stored path covered by the pattern.
 //
-// All tokens but the last must match exactly. At the last level a stored key
-// matches if it equals the subject's last token, or if it ends in the
-// wildcard and the last token starts with the key minus the wildcard
-// ("b*" matches "b", "bar", "baz"). Matching is one level only: "a.b*" does
-// not match "a.bar.baz".
-func (t *Trie[T]) Match(subject string) []T {
-	parts := strings.Split(subject, t.delimiter)
+// Without a wildcard the pattern is an exact path (0 or 1 results). If the
+// last token ends in the wildcard, every direct child whose key starts with
+// the rest of that token matches ("a.b*" matches "a.b", "a.bar", "a.baz",
+// and "a.*" matches every child of "a"). Matching is one level only: "a.b*"
+// does not match "a.bar.baz".
+//
+// The wildcard is only honoured at the end of the last token. Anywhere else
+// it is a literal character, which can never match because stored paths do
+// not contain it. Result order is unspecified.
+func (t *Trie[T]) Match(pattern string) []T {
+	parts := strings.Split(pattern, t.delimiter)
 	last := parts[len(parts)-1]
 
 	node, found := t.walk(parts[:len(parts)-1])
@@ -106,13 +110,17 @@ func (t *Trie[T]) Match(subject string) []T {
 		return nil
 	}
 
+	if !strings.HasSuffix(last, t.wildcard) {
+		if child, ok := node.children[last]; ok && child.value != nil {
+			return []T{*child.value}
+		}
+		return nil
+	}
+
+	prefix := strings.TrimSuffix(last, t.wildcard)
 	var out []T
 	for key, child := range node.children {
-		if child.value == nil {
-			continue
-		}
-		if key == last || (strings.HasSuffix(key, t.wildcard) &&
-			strings.HasPrefix(last, strings.TrimSuffix(key, t.wildcard))) {
+		if child.value != nil && strings.HasPrefix(key, prefix) {
 			out = append(out, *child.value)
 		}
 	}

@@ -3,6 +3,8 @@ package node
 import (
 	"bufio"
 	"net"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,12 +56,21 @@ func (c *testClient) read() wire.Reply {
 	return reply
 }
 
-// do sends a command and expects a plain +OK.
+// ok sends a command and expects a plain +OK.
 func (c *testClient) ok(args ...string) {
 	c.t.Helper()
 	c.send(args...)
 	if r := c.read(); r.Type != wire.SimpleString || r.Value != "OK" {
 		c.t.Fatalf("%v: reply = %+v, want +OK", args, r)
+	}
+}
+
+// fails sends a command and expects an -ERR containing substr.
+func (c *testClient) fails(substr string, args ...string) {
+	c.t.Helper()
+	c.send(args...)
+	if r := c.read(); r.Type != wire.ErrorReply || !strings.Contains(r.Value, substr) {
+		c.t.Fatalf("%v: reply = %+v, want an error containing %q", args, r, substr)
 	}
 }
 
@@ -74,6 +85,25 @@ func (c *testClient) expectPush(subID, subject, payload string) {
 		if r.Args[i] != want[i] {
 			c.t.Fatalf("push = %v, want %v", r.Args, want)
 		}
+	}
+}
+
+// expectPushes reads len(want) pushes and compares them ignoring order
+// ("subID|subject|payload"), since a pattern fans out in no particular order.
+func (c *testClient) expectPushes(want ...string) {
+	c.t.Helper()
+	var got []string
+	for range want {
+		r := c.read()
+		if r.Type != wire.PushMessage {
+			c.t.Fatalf("got %+v, want a push", r)
+		}
+		got = append(got, strings.Join(r.Args[1:], "|"))
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		c.t.Fatalf("pushes = %v, want %v", got, want)
 	}
 }
 
@@ -98,53 +128,120 @@ func TestSubscriberReceivesExactlyOneMessage(t *testing.T) {
 	_, addr := startNode(t)
 	a, b := dial(t, addr), dial(t, addr)
 
-	a.ok("SUB", "foo.*", "s1")
+	a.ok("CHANNEL", "foo.bar")
+	a.ok("SUB", "foo.bar", "s1")
 	b.ok("PUB", "foo.bar", "hi there")
 
 	a.expectPush("s1", "foo.bar", "hi there")
 	a.expectSilence()
 }
 
-func TestWildcardDelivery(t *testing.T) {
+func TestPubPatternFansOutAcrossSubjects(t *testing.T) {
 	_, addr := startNode(t)
 	a, b := dial(t, addr), dial(t, addr)
 
-	a.ok("SUB", "foo.ba*", "s1")
-	b.ok("PUB", "foo.bar", "1")
-	b.ok("PUB", "foo.x", "ignored")
-	b.ok("PUB", "foo.baz", "2")
+	a.ok("CHANNEL", "foo.bar")
+	a.ok("CHANNEL", "foo.baz")
+	a.ok("CHANNEL", "foo.x")
+	a.ok("SUB", "foo.bar", "s1")
+	a.ok("SUB", "foo.baz", "s2")
+	a.ok("SUB", "foo.x", "s3")
 
-	a.expectPush("s1", "foo.bar", "1")
-	a.expectPush("s1", "foo.baz", "2")
-	a.expectSilence()
+	b.ok("PUB", "foo.ba*", "hello")
+
+	a.expectPushes("s1|foo.bar|hello", "s2|foo.baz|hello")
+	a.expectSilence() // foo.x is not covered by foo.ba*
 }
 
-func TestSubjectsNeedNoCreation(t *testing.T) {
-	// Publishing to a subject nobody has seen is fine, and a subscription made
-	// beforehand picks it up.
+func TestSubjectsMustExist(t *testing.T) {
 	_, addr := startNode(t)
+	a := dial(t, addr)
+
+	a.fails("no such subject", "SUB", "ghost", "s1")
+	a.fails("no such subject", "PUB", "ghost", "x")
+	a.fails("no such subject", "PUB", "ghost.*", "x")
+	a.fails("no such subject", "DROP", "ghost")
+
+	a.ok("CHANNEL", "ghost")
+	a.fails("already exists", "CHANNEL", "ghost")
+	a.ok("SUB", "ghost", "s1")
+	a.fails("wildcard", "SUB", "gh*", "s2") // SUB is exact
+}
+
+func TestDropRemovesSubscribersAndStopsDelivery(t *testing.T) {
+	n, addr := startNode(t)
 	a, b := dial(t, addr), dial(t, addr)
 
-	a.ok("SUB", "brand.new.subject", "s1")
-	b.ok("PUB", "brand.new.subject", "hello")
-	a.expectPush("s1", "brand.new.subject", "hello")
+	a.ok("CHANNEL", "foo")
+	a.ok("SUB", "foo", "s1")
+	if got := n.broker.SubscriptionCount(); got != 1 {
+		t.Fatalf("SubscriptionCount = %d, want 1", got)
+	}
+
+	b.ok("DROP", "foo")
+	b.fails("no such subject", "PUB", "foo", "x")
+	a.fails("no such subscription", "UNSUB", "s1") // dropped under a live session
+
+	// Re-creating the subject starts clean: the old subscription is gone.
+	b.ok("CHANNEL", "foo")
+	b.ok("PUB", "foo", "x")
+	a.expectSilence()
+	if got := n.broker.SubscriptionCount(); got != 0 {
+		t.Fatalf("SubscriptionCount = %d, want 0", got)
+	}
+
+	// The freed id works again, and the session is still alive.
+	a.ok("SUB", "foo", "s1")
+	b.ok("PUB", "foo", "again")
+	a.expectPush("s1", "foo", "again")
 }
 
 func TestUnsubStopsDelivery(t *testing.T) {
 	_, addr := startNode(t)
 	a, b := dial(t, addr), dial(t, addr)
 
+	a.ok("CHANNEL", "foo")
 	a.ok("SUB", "foo", "s1")
 	a.ok("UNSUB", "s1")
 	b.ok("PUB", "foo", "x")
 	a.expectSilence()
 }
 
-func TestDisconnectRemovesSubscriptions(t *testing.T) {
+func TestGroupMembersCompete(t *testing.T) {
+	_, addr := startNode(t)
+	a, b, p := dial(t, addr), dial(t, addr), dial(t, addr)
+
+	p.ok("CHANNEL", "jobs")
+	a.ok("SUB", "jobs", "w", "workers")
+	b.ok("SUB", "jobs", "w", "workers")
+
+	const msgs = 10
+	for i := 0; i < msgs; i++ {
+		p.ok("PUB", "jobs", "job")
+	}
+
+	got := 0
+	for _, c := range []*testClient{a, b} {
+		for {
+			c.conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+			if _, err := wire.ReadReply(c.r); err != nil {
+				break
+			}
+			got++
+		}
+	}
+	if got != msgs {
+		t.Fatalf("group received %d messages, want %d (one member each)", got, msgs)
+	}
+}
+
+func TestDisconnectRemovesSubscriptionsButNotSubjects(t *testing.T) {
 	n, addr := startNode(t)
 	a := dial(t, addr)
+	a.ok("CHANNEL", "foo")
+	a.ok("CHANNEL", "bar")
 	a.ok("SUB", "foo", "s1")
-	a.ok("SUB", "bar.*", "s2")
+	a.ok("SUB", "bar", "s2")
 	if got := n.broker.SubscriptionCount(); got != 2 {
 		t.Fatalf("SubscriptionCount = %d, want 2", got)
 	}
@@ -157,6 +254,9 @@ func TestDisconnectRemovesSubscriptions(t *testing.T) {
 			t.Fatalf("SubscriptionCount = %d, want 0 after disconnect", n.broker.SubscriptionCount())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if got := n.broker.SubjectCount(); got != 2 {
+		t.Fatalf("SubjectCount = %d, want 2 (subjects are explicit, they outlive clients)", got)
 	}
 }
 
@@ -179,6 +279,7 @@ func TestPayloadsWithSpacesAndNewlines(t *testing.T) {
 	a, b := dial(t, addr), dial(t, addr)
 
 	payload := "line one\nline two   with   spaces\r\nand a CRLF"
+	a.ok("CHANNEL", "foo")
 	a.ok("SUB", "foo", "s1")
 	b.ok("PUB", "foo", payload)
 	a.expectPush("s1", "foo", payload)

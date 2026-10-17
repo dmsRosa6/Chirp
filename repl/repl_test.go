@@ -70,52 +70,99 @@ func TestRemovedCommandsAreUnknown(t *testing.T) {
 }
 
 func TestWrongArgCountShowsUsage(t *testing.T) {
-	out, _ := newSession(t, nil).run(cmd("PUB", "foo"), cmd("SUB", "foo"), cmd("UNSUB"))
-	want := "-ERR usage: PUB <subject> <payload>\r\n" +
-		"-ERR usage: SUB <pattern> <sub_id>\r\n" +
-		"-ERR usage: UNSUB <sub_id>\r\n"
+	out, _ := newSession(t, nil).run(
+		cmd("PUB", "foo"), cmd("SUB", "foo"), cmd("UNSUB"),
+		cmd("CHANNEL"), cmd("DROP"), cmd("GET"),
+	)
+	want := "-ERR usage: PUB <pattern> <payload>\r\n" +
+		"-ERR usage: SUB <subject> <sub_id> (<group_id>)?\r\n" +
+		"-ERR usage: UNSUB <sub_id>\r\n" +
+		"-ERR usage: CHANNEL <subject>\r\n" +
+		"-ERR usage: DROP <subject>\r\n" +
+		"-ERR usage: GET <pattern>\r\n"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}
+
+func TestChannelAndDrop(t *testing.T) {
+	out, _ := newSession(t, nil).run(
+		cmd("CHANNEL", "foo.bar"),
+		cmd("CHANNEL", "foo.bar"),
+		cmd("DROP", "foo.bar"),
+		cmd("DROP", "foo.bar"),
+	)
+	want := "+OK\r\n" +
+		"-ERR subject already exists: foo.bar\r\n" +
+		"+OK\r\n" +
+		"-ERR no such subject: foo.bar\r\n"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}
+
+func TestChannelAndDropRejectPatternsAndBadSubjects(t *testing.T) {
+	for _, c := range []string{"CHANNEL", "DROP"} {
+		for _, subject := range []string{"foo.*", "foo*", "a..b", ".a", "has space"} {
+			out, _ := newSession(t, nil).run(cmd(c, subject))
+			if !strings.HasPrefix(out, "-ERR ") {
+				t.Errorf("%s %q: got %q, want an error", c, subject, out)
+			}
+		}
+	}
+}
+
+func TestPubToMissingSubjectIsAnError(t *testing.T) {
+	out, _ := newSession(t, nil).run(cmd("PUB", "never.seen", "hello"), cmd("PUB", "never.*", "hello"))
+	want := "-ERR no such subject: never.seen\r\n-ERR no such subject: never.*\r\n"
 	if out != want {
 		t.Fatalf("got %q, want %q", out, want)
 	}
 }
 
 func TestPubWithNoSubscribersIsOK(t *testing.T) {
-	out, _ := newSession(t, nil).run(cmd("PUB", "never.seen", "hello"))
-	if want := "+OK\r\n"; out != want {
+	out, _ := newSession(t, nil).run(cmd("CHANNEL", "quiet"), cmd("PUB", "quiet", "hello"))
+	if want := "+OK\r\n+OK\r\n"; out != want {
 		t.Fatalf("got %q, want %q", out, want)
 	}
 }
 
-func TestPubRejectsBadSubject(t *testing.T) {
-	for _, subject := range []string{"foo.*", "a..b", ".a", "has space"} {
-		out, _ := newSession(t, nil).run(cmd("PUB", subject, "x"))
+func TestPubRejectsBadPattern(t *testing.T) {
+	for _, pattern := range []string{"a..b", ".a", "has space", "a*.b", "a**"} {
+		out, _ := newSession(t, nil).run(cmd("PUB", pattern, "x"))
 		if !strings.HasPrefix(out, "-ERR ") {
-			t.Errorf("PUB %q: got %q, want an error", subject, out)
+			t.Errorf("PUB %q: got %q, want an error", pattern, out)
 		}
 	}
 }
 
-func TestSubRejectsBadPatternAndID(t *testing.T) {
+func TestSubRejectsPatternsBadIDsAndMissingSubjects(t *testing.T) {
 	for _, tc := range [][]string{
-		{"SUB", "a*.b", "s1"},
+		{"SUB", "foo.*", "s1"}, // SUB is exact; wildcards belong to PUB
 		{"SUB", "a..b", "s1"},
 		{"SUB", "foo", ""},
+		{"SUB", "foo", "s1", ""},
+		{"SUB", "missing", "s1"},
 	} {
-		out, _ := newSession(t, nil).run(tc)
-		if !strings.HasPrefix(out, "-ERR ") {
-			t.Errorf("%v: got %q, want an error", tc, out)
+		out, _ := newSession(t, nil).run(cmd("CHANNEL", "foo"), tc)
+		lines := strings.SplitN(out, "\r\n", 2)
+		if len(lines) != 2 || !strings.HasPrefix(lines[1], "-ERR ") {
+			t.Errorf("%v: got %q, want +OK then an error", tc, out)
 		}
 	}
 }
 
 func TestSubDuplicateIDAndUnsub(t *testing.T) {
 	out, _ := newSession(t, nil).run(
+		cmd("CHANNEL", "foo"),
+		cmd("CHANNEL", "bar"),
 		cmd("SUB", "foo", "s1"),
 		cmd("SUB", "bar", "s1"),
 		cmd("UNSUB", "s1"),
 		cmd("UNSUB", "s1"),
 	)
-	want := "+OK\r\n" +
+	want := "+OK\r\n+OK\r\n" +
+		"+OK\r\n" +
 		"-ERR sub id in use\r\n" +
 		"+OK\r\n" +
 		"-ERR no such subscription\r\n"
@@ -124,16 +171,52 @@ func TestSubDuplicateIDAndUnsub(t *testing.T) {
 	}
 }
 
+func TestDropDetachesSubscriptions(t *testing.T) {
+	b := core.NewBroker(core.Config{})
+	out, _ := newSession(t, b).run(
+		cmd("CHANNEL", "foo"),
+		cmd("SUB", "foo", "s1"),
+		cmd("DROP", "foo"),
+		cmd("UNSUB", "s1"),
+	)
+	want := "+OK\r\n+OK\r\n+OK\r\n-ERR no such subscription\r\n"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+	if n := b.SubscriptionCount(); n != 0 {
+		t.Fatalf("SubscriptionCount = %d, want 0", n)
+	}
+}
+
+func TestGet(t *testing.T) {
+	out, _ := newSession(t, nil).run(
+		cmd("CHANNEL", "foo.a"),
+		cmd("CHANNEL", "foo.b"),
+		cmd("SUB", "foo.a", "s1"),
+		cmd("GET", "foo.*"),
+		cmd("GET", "nope"),
+	)
+	for _, want := range []string{`"subject": "foo.a"`, `"subject": "foo.b"`, `"id": "s1"`, "-ERR no such subject: nope"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestSubscriberReceivesPublishFromAnotherSession(t *testing.T) {
 	b := core.NewBroker(core.Config{})
+	if err := b.AddSubject("foo.bar"); err != nil {
+		t.Fatal(err)
+	}
 	sub := newSession(t, b)
 	pub := newSession(t, b)
 
 	// Drive the subscriber through its handler; its session stays open.
-	if err := handleSub(sub.s, []string{"foo.b*", "s1"}); err != nil {
+	if err := handleSub(sub.s, []string{"foo.bar", "s1"}); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ := pub.run(cmd("PUB", "foo.bar", "hello world")); out != "+OK\r\n" {
+	// The publisher uses a pattern; the subscriber still sees the concrete subject.
+	if out, _ := pub.run(cmd("PUB", "foo.b*", "hello world")); out != "+OK\r\n" {
 		t.Fatalf("PUB reply = %q", out)
 	}
 

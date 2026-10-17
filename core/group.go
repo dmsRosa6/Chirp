@@ -58,13 +58,15 @@ func (g *Group) AddSubscription(subKey subKey, sub *Subscription) error {
 	return nil
 }
 
-func (g *Group) RemoveSubscription(key subKey) error {
+// RemoveSubscription detaches the subscription and reports whether it was
+// a member.
+func (g *Group) RemoveSubscription(key subKey) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	sub, ok := g.subs[key]
 	if !ok {
-		return nil
+		return false
 	}
 
 	delete(g.subs, key)
@@ -78,7 +80,14 @@ func (g *Group) RemoveSubscription(key subKey) error {
 		}
 	}
 
-	return nil
+	return true
+}
+
+// Len is the number of members.
+func (g *Group) Len() int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.index
 }
 
 func (g *Group) GetRandom() *Subscription {

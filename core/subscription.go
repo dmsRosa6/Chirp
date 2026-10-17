@@ -6,11 +6,12 @@ import (
 	"github.com/dmsRosa6/Chirp/wire"
 )
 
-// Subscription is one SUB call: a pattern registered by a session under a
-// session-scoped id.
+// Subscription is one SUB call: a session-scoped id attached to one existing
+// subject, optionally as a member of a group on that subject.
 type Subscription struct {
 	ID      string
-	Pattern string
+	Subject string
+	Group   string // empty for a plain subscription
 	Session *Session
 }
 

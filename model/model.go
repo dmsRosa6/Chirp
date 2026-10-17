@@ -3,7 +3,7 @@ package model
 import "encoding/json"
 
 type Subject struct {
-	Pattern     string       `json:"pattern"`
+	Subject     string       `json:"subject"`
 	Subscribers []Subscriber `json:"subscribers"`
 	Groups      []Group      `json:"groups"`
 }

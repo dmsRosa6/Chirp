@@ -156,6 +156,16 @@ func (s *Session) takeSub(id string) (*Subscription, bool) {
 	return sub, ok
 }
 
+// dropSub forgets sub because its subject was dropped, freeing the id for
+// reuse. Called by the broker.
+func (s *Session) dropSub(sub *Subscription) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.subs[sub.ID] == sub {
+		delete(s.subs, sub.ID)
+	}
+}
+
 func (s *Session) writeLoop(w io.Writer) {
 	defer close(s.writerDone)
 	defer func() {

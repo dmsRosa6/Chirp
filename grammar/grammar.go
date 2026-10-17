@@ -14,9 +14,9 @@ var Commands = map[string]Spec{
 	"PUB":     {Name: "PUB", MinArgs: 2, MaxArgs: 2, Usage: "PUB <pattern> <payload>"},
 	"CHANNEL": {Name: "CHANNEL", MinArgs: 1, MaxArgs: 1, Usage: "CHANNEL <subject>"},
 	"DROP":    {Name: "DROP", MinArgs: 1, MaxArgs: 1, Usage: "DROP <subject>"},
-	"SUB":     {Name: "SUB", MinArgs: 2, MaxArgs: 3, Usage: "SUB <pattern> <sub_id> (<group_id>)?"},
-	"UNSUB":   {Name: "UNSUB", MinArgs: 2, MaxArgs: 2, Usage: "UNSUB <pattern> <sub_id>"},
-	"GET":     {Name: "GET", MinArgs: 1, MaxArgs: 1, Usage: "GET <subject>"},
+	"SUB":     {Name: "SUB", MinArgs: 2, MaxArgs: 3, Usage: "SUB <subject> <sub_id> (<group_id>)?"},
+	"UNSUB":   {Name: "UNSUB", MinArgs: 1, MaxArgs: 1, Usage: "UNSUB <sub_id>"},
+	"GET":     {Name: "GET", MinArgs: 1, MaxArgs: 1, Usage: "GET <pattern>"},
 }
 
 func Lookup(name string) (Spec, bool) {

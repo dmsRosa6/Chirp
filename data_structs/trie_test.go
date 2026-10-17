@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func newTestTrie(patterns ...string) *Trie[string] {
+func newTestTrie(paths ...string) *Trie[string] {
 	t := NewTrie[string](".", "*")
-	for _, p := range patterns {
+	for _, p := range paths {
 		t.Add(p, p)
 	}
 	return t
@@ -32,29 +32,30 @@ func equal(a, b []string) bool {
 }
 
 func TestMatch(t *testing.T) {
-	tr := newTestTrie("foo.bar", "foo.b*", "foo.*", "foo*", "x.y", "*")
+	tr := newTestTrie("foo", "foo.bar", "foo.baz", "foo.qux", "foo.bar.deep", "other.bar")
 
 	tests := []struct {
-		subject string
+		pattern string
 		want    []string
 	}{
-		{"foo.bar", []string{"foo.b*", "foo.bar", "foo.*"}},
-		{"foo.baz", []string{"foo.b*", "foo.*"}},
-		{"foo.b", []string{"foo.b*", "foo.*"}},
-		{"foo.x", []string{"foo.*"}},
-		{"foo", []string{"foo*", "*"}},
-		{"foobar", []string{"foo*", "*"}},
-		{"x.y", []string{"x.y"}},
-		{"bar", []string{"*"}},
-		{"foo.bar.baz", nil}, // one level only
-		{"nope.bar", nil},    // missing parent
-		{"x", []string{"*"}},
+		{"foo.bar", []string{"foo.bar"}}, // exact
+		{"foo.nope", nil},                // exact miss
+		{"foo.ba*", []string{"foo.bar", "foo.baz"}},
+		{"foo.bar*", []string{"foo.bar"}}, // key equal to the prefix matches
+		{"foo.*", []string{"foo.bar", "foo.baz", "foo.qux"}},
+		{"foo.bar.*", []string{"foo.bar.deep"}},
+		{"*", []string{"foo"}},
+		{"fo*", []string{"foo"}},
+		{"nope.ba*", nil},        // missing parent
+		{"foo.z*", nil},          // parent exists, nothing under the prefix
+		{"foo.*.deep", nil},      // wildcard mid-path is a literal, never matches
+		{"foo.bar.deep.x*", nil}, // too deep
 	}
 	for _, tc := range tests {
-		got := sorted(tr.Match(tc.subject))
+		got := sorted(tr.Match(tc.pattern))
 		want := sorted(tc.want)
 		if !equal(got, want) {
-			t.Errorf("Match(%q) = %v, want %v", tc.subject, got, want)
+			t.Errorf("Match(%q) = %v, want %v", tc.pattern, got, want)
 		}
 	}
 }
@@ -62,18 +63,23 @@ func TestMatch(t *testing.T) {
 func TestMatchIgnoresPathOnlyNodes(t *testing.T) {
 	// "a.b" exists only as a path to "a.b.c"; it has no value of its own.
 	tr := newTestTrie("a.b.c")
-	if got := tr.Match("a.b"); len(got) != 0 {
-		t.Fatalf("Match(a.b) = %v, want nothing", got)
+	for _, p := range []string{"a.b", "a.*", "a.b*", "a"} {
+		if got := tr.Match(p); len(got) != 0 {
+			t.Fatalf("Match(%q) = %v, want nothing", p, got)
+		}
 	}
 }
 
 func TestFindOneIsExact(t *testing.T) {
-	tr := newTestTrie("foo.b*")
-	if _, ok := tr.FindOne("foo.bar"); ok {
+	tr := newTestTrie("foo.bar")
+	if _, ok := tr.FindOne("foo.b*"); ok {
 		t.Fatal("FindOne must not interpret wildcards")
 	}
-	if v, ok := tr.FindOne("foo.b*"); !ok || *v != "foo.b*" {
-		t.Fatalf("FindOne(foo.b*) = %v, %v", v, ok)
+	if _, ok := tr.FindOne("foo"); ok {
+		t.Fatal("a path-only node is not a value")
+	}
+	if v, ok := tr.FindOne("foo.bar"); !ok || *v != "foo.bar" {
+		t.Fatalf("FindOne(foo.bar) = %v, %v", v, ok)
 	}
 }
 
