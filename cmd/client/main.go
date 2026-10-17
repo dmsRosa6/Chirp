@@ -74,7 +74,7 @@ func main() {
 
 	stdin := bufio.NewScanner(os.Stdin)
 	fmt.Printf("connected to %s\n", addr)
-	fmt.Println("commands: PING | PUB <subject> <payload> | SUB <pattern> <sub_id> | UNSUB <sub_id>")
+	fmt.Println("type HELP for commands and usages")
 	fmt.Println("patterns may end in * (foo.b* matches foo.bar). Ctrl-D to quit.")
 	fmt.Print(prompt)
 

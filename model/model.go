@@ -29,3 +29,22 @@ func (s Subject) String() string {
 func (s Subject) JSON() ([]byte, error) {
 	return json.Marshal(s)
 }
+
+type Command struct {
+	Name        string   `json:"command"`
+	Description string   `json:"description"`
+	Params      []string `json:"parameters,omitempty"`
+	Optional    []string `json:"optional,omitempty"`
+}
+
+func (c Command) String() string {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return `{"error":"` + err.Error() + `"}`
+	}
+	return string(b)
+}
+
+func (c Command) JSON() ([]byte, error) {
+	return json.Marshal(c)
+}

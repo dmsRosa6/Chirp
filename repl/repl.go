@@ -16,6 +16,7 @@ type Handler func(s *core.Session, args []string) error
 
 var handlers = map[string]Handler{
 	"PING":    handlePing,
+	"HELP":    handleHelp,
 	"CHANNEL": handleChannel,
 	"DROP":    handleDrop,
 	"GET":     handleGet,
@@ -26,6 +27,14 @@ var handlers = map[string]Handler{
 
 func handlePing(s *core.Session, args []string) error {
 	return s.Simple("PONG")
+}
+
+func handleHelp(s *core.Session, args []string) error {
+	b, err := json.MarshalIndent(grammar.GetCommands(), "", "  ")
+	if err != nil {
+		return s.Err(err.Error())
+	}
+	return s.Bulk(string(b))
 }
 
 // CHANNEL <subject>: create a subject. Subjects must exist before anyone can
