@@ -1,23 +1,17 @@
-package core
+package broker
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"log"
 	"sync"
 	"time"
 
+	"github.com/dmsRosa6/Chirp/core"
 	"github.com/dmsRosa6/Chirp/wire"
 )
 
 const writeTimeout = 5 * time.Second
-
-var (
-	ErrSessionClosed      = errors.New("session closed")
-	ErrSubIDInUse         = errors.New("sub id in use")
-	ErrNoSuchSubscription = errors.New("no such subscription")
-)
 
 // Session is one client connection.
 //
@@ -112,8 +106,12 @@ func (s *Session) Simple(str string) error {
 	return s.reply(func(w io.Writer) error { return wire.WriteSimple(w, str) })
 }
 
-func (s *Session) Err(msg string) error {
-	return s.reply(func(w io.Writer) error { return wire.WriteError(w, msg) })
+func (s *Session) Err(err error) error {
+	return s.reply(func(w io.Writer) error { return wire.WriteError(w, err, false, nil) })
+}
+
+func (s *Session) ErrWithMsg(err error, msg string) error {
+	return s.reply(func(w io.Writer) error { return wire.WriteError(w, err, true, &msg) })
 }
 
 func (s *Session) Bulk(str string) error {
@@ -126,7 +124,7 @@ func (s *Session) reply(write func(io.Writer) error) error {
 		return err
 	}
 	if !s.Push(b.Bytes()) {
-		return ErrSessionClosed
+		return core.ErrSessionClosed
 	}
 	return nil
 }
@@ -136,10 +134,10 @@ func (s *Session) addSub(sub *Subscription) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return ErrSessionClosed
+		return core.ErrSessionClosed
 	}
 	if _, ok := s.subs[sub.ID]; ok {
-		return ErrSubIDInUse
+		return core.ErrSubInUse
 	}
 	s.subs[sub.ID] = sub
 	return nil

@@ -10,7 +10,7 @@ import (
 func TestPushRoundTripWithCRLFInPayload(t *testing.T) {
 	payload := "line one\r\nline two\r\n"
 	var buf bytes.Buffer
-	if err := WriteMessage(&buf, "sub1", "foo.bar", payload); err != nil {
+	if err := WritePushMessage(&buf, "sub1", "foo.bar","123", payload); err != nil {
 		t.Fatalf("WriteMessage: %v", err)
 	}
 
@@ -21,7 +21,7 @@ func TestPushRoundTripWithCRLFInPayload(t *testing.T) {
 	if reply.Type != PushMessage {
 		t.Fatalf("type = %v, want PushMessage", reply.Type)
 	}
-	want := []string{"MSG", "sub1", "foo.bar", payload}
+	want := []string{"MSG", "sub1", "foo.bar","123", payload}
 	for i := range want {
 		if reply.Args[i] != want[i] {
 			t.Fatalf("arg %d: got %q, want %q", i, reply.Args[i], want[i])

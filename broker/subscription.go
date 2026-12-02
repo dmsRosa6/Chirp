@@ -1,4 +1,4 @@
-package core
+package broker
 
 import (
 	"bytes"
@@ -30,6 +30,6 @@ func (s *Subscription) key() subKey {
 // session. It never blocks; a session that can't keep up is disconnected.
 func (s *Subscription) deliver(msg Message) {
 	var b bytes.Buffer
-	wire.WriteMessage(&b, s.ID, msg.Subject, msg.Body) // writing to a Buffer can't fail
+	wire.WritePushMessage(&b, s.ID, msg.Subject, msg.MsgId.String(), msg.Body)
 	s.Session.Push(b.Bytes())
 }

@@ -7,7 +7,7 @@ import (
 	"log"
 	"net"
 
-	"github.com/dmsRosa6/Chirp/core"
+	"github.com/dmsRosa6/Chirp/broker"
 	"github.com/dmsRosa6/Chirp/repl"
 )
 
@@ -15,11 +15,11 @@ import (
 // message routing; that is the broker's job.
 type Node struct {
 	addr   net.Addr
-	broker *core.Broker
+	broker *broker.Broker
 }
 
 func New(addr net.Addr) *Node {
-	return &Node{addr: addr, broker: core.NewBroker(core.Config{})}
+	return &Node{addr: addr, broker: broker.NewBroker(broker.Config{})}
 }
 
 // Start listens on the node's address and serves until the listener fails.
@@ -50,7 +50,7 @@ func (n *Node) Serve(ln net.Listener) error {
 func (n *Node) handleConn(conn net.Conn) {
 	// NewSession starts the writer goroutine, which owns conn from here on
 	// and closes it when the session ends.
-	s := core.NewSession(n.broker, conn, conn.RemoteAddr().String())
+	s := broker.NewSession(n.broker, conn, conn.RemoteAddr().String())
 	defer s.Close()
 
 	if err := repl.Serve(s, bufio.NewReader(conn)); err != nil && !errors.Is(err, io.EOF) {

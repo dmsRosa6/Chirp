@@ -4,7 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"testing"
+
+	"github.com/dmsRosa6/Chirp/core"
 )
+
+func ptr[T any](v T) *T {
+	return &v
+}
 
 func TestRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
@@ -65,12 +71,12 @@ func TestReadReplySimple(t *testing.T) {
 
 func TestReadReplyError(t *testing.T) {
 	var buf bytes.Buffer
-	WriteError(&buf, "usage: PUB <subject> <payload>")
+	WriteError(&buf, core.ErrBadUsage, true, ptr("usage: PUB <subject> <payload>"))
 	reply, err := ReadReply(bufio.NewReader(&buf))
 	if err != nil {
 		t.Fatalf("ReadReply: %v", err)
 	}
-	if reply.Type != ErrorReply || reply.Value != "ERR usage: PUB <subject> <payload>" {
+	if reply.Type != ErrorReply || reply.Value != "BADARG usage: PUB <subject> <payload>" {
 		t.Fatalf("got %+v", reply)
 	}
 }

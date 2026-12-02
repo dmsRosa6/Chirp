@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dmsRosa6/Chirp/core"
+	"github.com/dmsRosa6/Chirp/broker"
 	"github.com/dmsRosa6/Chirp/wire"
 )
 
@@ -14,17 +14,17 @@ import (
 // writes into a buffer.
 type session struct {
 	t   *testing.T
-	b   *core.Broker
-	s   *core.Session
+	b   *broker.Broker
+	s   *broker.Session
 	out *bytes.Buffer
 }
 
-func newSession(t *testing.T, b *core.Broker) *session {
+func newSession(t *testing.T, b *broker.Broker) *session {
 	if b == nil {
-		b = core.NewBroker(core.Config{})
+		b = broker.NewBroker(broker.Config{})
 	}
 	out := &bytes.Buffer{}
-	return &session{t: t, b: b, s: core.NewSession(b, out, "test"), out: out}
+	return &session{t: t, b: b, s: broker.NewSession(b, out, "test"), out: out}
 }
 
 // run feeds the commands to Serve (which stops at end of input), waits for
@@ -172,7 +172,7 @@ func TestSubDuplicateIDAndUnsub(t *testing.T) {
 }
 
 func TestDropDetachesSubscriptions(t *testing.T) {
-	b := core.NewBroker(core.Config{})
+	b := broker.NewBroker(broker.Config{})
 	out, _ := newSession(t, b).run(
 		cmd("CHANNEL", "foo"),
 		cmd("SUB", "foo", "s1"),
@@ -204,7 +204,7 @@ func TestGet(t *testing.T) {
 }
 
 func TestSubscriberReceivesPublishFromAnotherSession(t *testing.T) {
-	b := core.NewBroker(core.Config{})
+	b := broker.NewBroker(broker.Config{})
 	if err := b.AddSubject("foo.bar"); err != nil {
 		t.Fatal(err)
 	}

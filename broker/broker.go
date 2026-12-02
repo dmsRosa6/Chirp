@@ -1,13 +1,14 @@
-package core
+package broker
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
+	"uuid"
 
+	"github.com/dmsRosa6/Chirp/core"
 	"github.com/dmsRosa6/Chirp/data_structs"
 	"github.com/dmsRosa6/Chirp/grammar"
 	"github.com/dmsRosa6/Chirp/model"
@@ -16,11 +17,6 @@ import (
 // DefaultOutBuffer is how many frames may wait to be written to one session
 // before it counts as a slow consumer.
 const DefaultOutBuffer = 256
-
-var (
-	ErrSubjectExists = errors.New("subject already exists")
-	ErrNoSuchSubject = errors.New("no such subject")
-)
 
 // Config tunes the broker. Zero values mean defaults.
 type Config struct {
@@ -63,7 +59,7 @@ func (b *Broker) AddSubject(subject string) error {
 	defer b.mu.Unlock()
 
 	if _, ok := b.trie.FindOne(subject); ok {
-		return fmt.Errorf("%w: %s", ErrSubjectExists, subject)
+		return fmt.Errorf("%w: %s", core.ErrTopicExists, subject)
 	}
 	b.trie.Add(subject, newSubjectEntry(subject))
 	b.subjects++
@@ -79,7 +75,7 @@ func (b *Broker) DropSubject(subject string) error {
 
 	e, ok := b.trie.FindOne(subject)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrNoSuchSubject, subject)
+		return fmt.Errorf("%w: %s", core.ErrNoTopic, subject)
 	}
 	entry := *e
 
@@ -100,7 +96,7 @@ func (b *Broker) Get(pattern string) ([]model.Subject, error) {
 
 	entries := b.trie.Match(pattern)
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrNoSuchSubject, pattern)
+		return nil, fmt.Errorf("%w: %s", core.ErrNoTopic, pattern)
 	}
 
 	out := make([]model.Subject, 0, len(entries))
@@ -120,7 +116,7 @@ func (b *Broker) Subscribe(s *Session, subject, subID, groupID string) error {
 
 	e, ok := b.trie.FindOne(subject)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrNoSuchSubject, subject)
+		return fmt.Errorf("%w: %s", core.ErrNoTopic, subject)
 	}
 
 	sub := &Subscription{ID: subID, Subject: subject, Group: groupID, Session: s}
@@ -143,7 +139,7 @@ func (b *Broker) Unsubscribe(s *Session, subID string) error {
 
 	sub, ok := s.takeSub(subID)
 	if !ok {
-		return ErrNoSuchSubscription
+		return core.ErrNoTopic
 	}
 	b.detachLocked(sub)
 	return nil
@@ -170,11 +166,12 @@ func (b *Broker) Publish(pattern, payload string) (int, error) {
 	entries := b.trie.Match(pattern)
 	if len(entries) == 0 {
 		b.mu.RUnlock()
-		return 0, fmt.Errorf("%w: %s", ErrNoSuchSubject, pattern)
+		return 0, fmt.Errorf("%w: %s", core.ErrNoTopic, pattern)
 	}
 	var targets []*Subscription
 	for _, e := range entries {
-		msg := Message{Subject: e.subject, Body: payload, Time: now}
+		messageId := uuid.NewV7()
+		msg := Message{Subject: e.subject, Body: payload, Time: now, MsgId: messageId}
 		targets = e.targets(targets[:0])
 		for _, sub := range targets {
 			out = append(out, delivery{sub: sub, msg: msg})

@@ -57,7 +57,7 @@ Delivery model:
 node        listens, one Session per connection
 repl        read loop: parse frame, check grammar + arg counts, call handler
 grammar     command table, subject/pattern/id validation
-core        Broker, Session, Subscription, Group, subjectEntry
+broker        Broker, Session, Subscription, Group, subjectEntry
 data_structs  Trie (stored paths are concrete subjects)
 model       JSON shapes for GET
 wire        RESP-style framing
@@ -138,7 +138,7 @@ Yes, that is the standard behaviour. A subscription is a promise to push to a li
 
 | System | Behaviour |
 |---|---|
-| **NATS core** | Same as Chirp. Subscriptions belong to the connection and die with it. The client library re-sends its `SUB`s after reconnecting, so apps rarely notice. |
+| **NATS broker** | Same as Chirp. Subscriptions belong to the connection and die with it. The client library re-sends its `SUB`s after reconnecting, so apps rarely notice. |
 | **Redis pub/sub** | Same. Messages published while nobody is connected are lost. |
 | **RabbitMQ** | Split in two: queues are durable declared objects (like `CHANNEL`), consumers die with their connection, but the queue keeps its messages. |
 | **MQTT** | Opt-in persistent sessions: the broker keeps your subscriptions and queues messages while you're offline. |
@@ -167,7 +167,7 @@ Groups die with their last member today. Once messages can be stored, they proba
 <- *4  MSG  s7  foo.baz  hello      (to subscriber B)
 ```
 
-They share the array framing on purpose. The client reader loop distinguishes them by frame type: `+` / `-` / `$` is a reply (goes to the oldest pending request), a `*` whose first element is `MSG` is a push (goes to the matching subscription). That demux is the core of the client library, so the two kinds must stay distinguishable.
+They share the array framing on purpose. The client reader loop distinguishes them by frame type: `+` / `-` / `$` is a reply (goes to the oldest pending request), a `*` whose first element is `MSG` is a push (goes to the matching subscription). That demux is the broker of the client library, so the two kinds must stay distinguishable.
 
 ### Proposed MSG frame
 
@@ -226,10 +226,10 @@ cmd/chirpd        the server
 cmd/chirp-cli     the CLI
 client/           the library
 wire/             public, both sides import it
-core/ node/ repl/ grammar/ data_structs/ model/
+broker/ node/ repl/ grammar/ data_structs/ model/
 ```
 
-The real separation is that the CLI imports only `client/`, never `core/` or `node/`. Splitting into repos is a mechanical move once the protocol settles. Separate repos now would turn every protocol tweak into a cross-repo version dance.
+The real separation is that the CLI imports only `client/`, never `broker/` or `node/`. Splitting into repos is a mechanical move once the protocol settles. Separate repos now would turn every protocol tweak into a cross-repo version dance.
 
 ### Library shape
 
@@ -307,19 +307,19 @@ Later phases (from the roadmap): multi-node with a static peer list, then polish
 
 ## 11. Verification status and file layout
 
-- The refactor compiled, passed `go vet`, and passed the full suite under `-race`, including 30 repeated runs of `core`, `node` and `repl`.
+- The refactor compiled, passed `go vet`, and passed the full suite under `-race`, including 30 repeated runs of `broker`, `node` and `repl`.
 - It was tested against a **stub** `wire` package (the real `wire.go` was not available). The stub implemented `PushMessage`, `Reply.Args`, `IsProtocolError` and `WriteMessage`. Run `go vet ./... && go test -race ./...` against the real `wire` before trusting it.
 - Tests added or rewritten: trie `Match` table, `DROP` behaviour (including nested subjects and freed sub ids), group fan-out to exactly one member, full-group rollback, `GET`, slow consumer, and a concurrent churn test (50 sessions subscribing and publishing while a goroutine repeatedly drops and re-creates the subject).
 
 Files changed (mirroring the repo layout):
 
 ```
-core/broker.go           rewritten around explicit subjects
-core/subject_entry.go    new, replaces pattern_entry.go (delete the old file)
-core/subscription.go     Subject + Group fields
-core/group.go            RemoveSubscription returns bool, Len()
-core/session.go          dropSub
-core/broker_test.go      rewritten
+broker/broker.go           rewritten around explicit subjects
+broker/subject_entry.go    new, replaces pattern_entry.go (delete the old file)
+broker/subscription.go     Subject + Group fields
+broker/group.go            RemoveSubscription returns bool, Len()
+broker/session.go          dropSub
+broker/broker_test.go      rewritten
 data_structs/trie.go     Match(pattern) over concrete stored paths
 data_structs/trie_test.go
 grammar/grammar.go       UNSUB <sub_id>, SUB <subject>, GET <pattern>
