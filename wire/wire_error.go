@@ -53,23 +53,20 @@ func ProtocolErrf(code Code, format string, args ...any) *ProtocolError {
 }
 
 func toWire(err error) *ProtocolError {
-	var we *ProtocolError
+	var pe *ProtocolError
 	switch {
-	case errors.As(err, &we):
-		return we
+	case errors.As(err, &pe):
+		return pe
 	case errors.Is(err, core.ErrTopicExists):
-		return ProtocolErrf(CodeExists, "%v", err)
-	case errors.Is(err, core.ErrSubInUse):
-		return ProtocolErrf(CodeInUse, "%v", err)
+		return ProtocolErrf(CodeExists, "queue already exists")
 	case errors.Is(err, core.ErrNoTopic):
-		return ProtocolErrf(CodeNoQueue, "%v", err)
-	case errors.Is(err, core.ErrNoCommand):
-		return 	ProtocolErrf(CodeUnknown, "%v", err)
-	case errors.Is(err, core.ErrBadUsage):
-		return ProtocolErrf(CodeBadArg, "%v", err)
-	case errors.Is(err, core.ErrNotImplemented):
-		return ProtocolErrf(CodeErr, "%v", err)
+		return ProtocolErrf(CodeNoQueue, "no such queue")
+	case errors.Is(err, core.ErrSubInUse):
+		return ProtocolErrf(CodeInUse, "sub id in use")
+	case errors.Is(err, core.ErrNoSub):
+		return ProtocolErrf(CodeNoSub, "no such subscription")
 	default:
-		return ProtocolErrf(CodeErr, "%v", err)
+		log.Printf("internal error: %v", err)
+		return ProtocolErrf(CodeErr, "internal error")
 	}
 }

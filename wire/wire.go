@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	MaxArgs                       = 8
+	MaxArgs                       = 50
 	MaxBulkLen                    = 1 << 20 // 1 MiB
 	ArrayPrefix            byte   = '*'
 	PushPrefix             byte   = '>'
@@ -43,9 +43,15 @@ func ReadCommand(r *bufio.Reader) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if len(line) == 0 || line[0] != ArrayPrefix {
-		return nil, ProtocolErrf(CodeBadArg, "expected '%c', got %q", ArrayPrefix, line)
+		return nil, ProtocolErrf(CodeProto, "expected '%c', got %q", ArrayPrefix, line)
 	}
+
+	if line[0:1] == "*0" {
+		return nil, ProtocolErrf(CodeProto, "empty command")
+	}
+
 	return readArray(r, line)
 }
 
@@ -53,10 +59,10 @@ func ReadCommand(r *bufio.Reader) ([]string, error) {
 func readArray(r *bufio.Reader, header string) ([]string, error) {
 	n, err := strconv.Atoi(header[1:])
 	if err != nil || n < 0 {
-		return nil, ProtocolErrf(CodeBadArg, "bad array length %q", header)
+		return nil, ProtocolErrf(CodeProto, "bad array length %q", header)
 	}
 	if n > MaxArgs {
-		return nil, ProtocolErrf(CodeBadArg, "too many arguments (%d, max %d)", n, MaxArgs)
+		return nil, ProtocolErrf(CodeProto, "too many arguments (%d, max %d)", n, MaxArgs)
 	}
 
 	args := make([]string, 0, n)
@@ -101,14 +107,29 @@ func readBulkBody(r *bufio.Reader, head string) (string, error) {
 }
 
 func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
+	line, err := r.ReadSlice('\n')
+
 	if err != nil {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return "", ProtocolErrf(CodeLimit, "line too long")
+		}
 		return "", err
 	}
-	return strings.TrimRight(line, "\r\n"), nil
+
+	if len(line) < 2 || line[len(line)-2] != '\r' {
+		return "", ProtocolErrf(CodeProto, "line not terminated by CRLF")
+	}
+	return string(line[:len(line)-2]), nil
 }
 
-func WriteOK(w io.Writer) error { return WriteSimple(w, "OK") }
+func WriteOK(w io.Writer) error { return WriteSimple(w, "+OK") }
+
+func WriteNull(w io.Writer) error { return WriteSimple(w, "+NULL") }
+
+func WriteInteger(w io.Writer, n int64) error {
+	_, err := fmt.Fprintf(w, ":%d\r\n", n)
+	return err
+}
 
 func WriteSimple(w io.Writer, s string) error {
 	_, err := fmt.Fprintf(w, "+%s\r\n", s)
@@ -136,16 +157,22 @@ func WriteBulk(w io.Writer, s string) error {
 type ReplyType int
 
 const (
-	SimpleString ReplyType = iota // +OK
-	ErrorReply                    // -ERR ...
-	BulkString                    // $<len>\r\n<bytes>\r\n
-	PushMessage                   // *4 MSG <sub_id> <subject> <payload>
+	SimpleString ReplyType = iota
+	ErrorReply
+	BulkString
+	IntegerReply
+	NullReply
+	ArrayReply
+	PushMessage
 )
 
 type Reply struct {
 	Type  ReplyType
-	Value string   // SimpleString, ErrorReply, BulkString
-	Args  []string // PushMessage: ["MSG", sub_id, subject, payload]
+	Value string   // simple, bulk
+	Int   int64    // integer
+	Code  Code     // error
+	Msg   string   // error
+	Args  []string // array, push
 }
 
 func ReadReply(r *bufio.Reader) (Reply, error) {
@@ -159,22 +186,29 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 
 	switch line[0] {
 	case '+':
+		if line[1:] == "NULL" {
+			return Reply{Type: NullReply}, nil
+		}
 		return Reply{Type: SimpleString, Value: line[1:]}, nil
 	case '-':
-		return Reply{Type: ErrorReply, Value: line[1:]}, nil
-	case '$':
-		s, err := readBulkBody(r, line)
+		code, msg, _ := strings.Cut(line[1:], " ")
+		return Reply{Type: ErrorReply, Code: Code(code), Msg: msg}, nil
+	case ':':
+		n, err := strconv.ParseInt(line[1:], 10, 64)
 		if err != nil {
-			return Reply{}, err
+			return Reply{}, ProtocolErrf(CodeProto, "bad integer %q", line)
 		}
-		return Reply{Type: BulkString, Value: s}, nil
-	case '*':
+		return Reply{Type: IntegerReply, Int: n}, nil
+	case '*', '>':
 		args, err := readArray(r, line)
 		if err != nil {
 			return Reply{}, err
 		}
-		if len(args) != 4 || args[0] != "MSG" {
-			return Reply{}, ProtocolErrf(CodeProto, "unexpected array reply %q", args)
+		if line[0] == '*' {
+			return Reply{Type: ArrayReply, Args: args}, nil
+		}
+		if len(args) == 0 || (args[0] == "MSG" && len(args) < 5) {
+			return Reply{}, ProtocolErrf(CodeProto, "malformed push")
 		}
 		return Reply{Type: PushMessage, Args: args}, nil
 	default:
