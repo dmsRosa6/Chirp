@@ -7,6 +7,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	chirpError "github.com/dmsRosa6/Chirp/error"
 )
 
 const (
@@ -14,8 +16,6 @@ const (
 	MaxBulkLen                    = 1 << 20 // 1 MiB
 	ArrayPrefix            byte   = '*'
 	PushPrefix             byte   = '>'
-	errorFormat            string = "-%s\r\n"
-	errorWithMessageFormat string = "-%s %s\r\n"
 )
 
 func WriteCommand(w io.Writer, args ...string) error {
@@ -45,11 +45,11 @@ func ReadCommand(r *bufio.Reader) ([]string, error) {
 	}
 
 	if len(line) == 0 || line[0] != ArrayPrefix {
-		return nil, ProtocolErrf(CodeProto, "expected '%c', got %q", ArrayPrefix, line)
+		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "expected '%c', got %q", ArrayPrefix, line)
 	}
 
 	if line[0:1] == "*0" {
-		return nil, ProtocolErrf(CodeProto, "empty command")
+		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "empty command")
 	}
 
 	return readArray(r, line)
@@ -59,10 +59,10 @@ func ReadCommand(r *bufio.Reader) ([]string, error) {
 func readArray(r *bufio.Reader, header string) ([]string, error) {
 	n, err := strconv.Atoi(header[1:])
 	if err != nil || n < 0 {
-		return nil, ProtocolErrf(CodeProto, "bad array length %q", header)
+		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "bad array length %q", header)
 	}
 	if n > MaxArgs {
-		return nil, ProtocolErrf(CodeProto, "too many arguments (%d, max %d)", n, MaxArgs)
+		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "too many arguments (%d, max %d)", n, MaxArgs)
 	}
 
 	args := make([]string, 0, n)
@@ -82,7 +82,7 @@ func readBulk(r *bufio.Reader) (string, error) {
 		return "", err
 	}
 	if len(head) == 0 || head[0] != '$' {
-		return "", ProtocolErrf(CodeProto, "expected '$', got %q", head)
+		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "expected '$', got %q", head)
 	}
 	return readBulkBody(r, head)
 }
@@ -91,17 +91,17 @@ func readBulk(r *bufio.Reader) (string, error) {
 func readBulkBody(r *bufio.Reader, head string) (string, error) {
 	size, err := strconv.Atoi(head[1:])
 	if err != nil || size < 0 {
-		return "", ProtocolErrf(CodeProto, "bad bulk length %q", head)
+		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "bad bulk length %q", head)
 	}
 	if size > MaxBulkLen {
-		return "", ProtocolErrf(CodeProto, "bulk too large (%d bytes, max %d)", size, MaxBulkLen)
+		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "bulk too large (%d bytes, max %d)", size, MaxBulkLen)
 	}
 	buf := make([]byte, size+2) // payload + trailing \r\n
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return "", err
 	}
 	if buf[size] != '\r' || buf[size+1] != '\n' {
-		return "", ProtocolErrf(CodeProto, "bulk payload not terminated by CRLF")
+		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "bulk payload not terminated by CRLF")
 	}
 	return string(buf[:size]), nil
 }
@@ -111,13 +111,13 @@ func readLine(r *bufio.Reader) (string, error) {
 
 	if err != nil {
 		if errors.Is(err, bufio.ErrBufferFull) {
-			return "", ProtocolErrf(CodeLimit, "line too long")
+			return "", chirpError.ProtocolErrf(chirpError.CodeLimit, "line too long")
 		}
 		return "", err
 	}
 
 	if len(line) < 2 || line[len(line)-2] != '\r' {
-		return "", ProtocolErrf(CodeProto, "line not terminated by CRLF")
+		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "line not terminated by CRLF")
 	}
 	return string(line[:len(line)-2]), nil
 }
@@ -136,17 +136,18 @@ func WriteSimple(w io.Writer, s string) error {
 	return err
 }
 
-func WriteError(w io.Writer, err error, hasMessage bool, msg *string) error {
-	wireErr := toWire(err)
-	var wireErrMsg error
+func WriteError(w io.Writer, protocolErr *chirpError.ProtocolError) error {
+	msg := string(protocolErr.Code)
 
-	if hasMessage {
-		_, wireErrMsg = fmt.Fprintf(w, errorWithMessageFormat, string(wireErr.Code), *msg)
-	} else {
-		_, wireErrMsg = fmt.Fprintf(w, errorFormat, wireErr.Code)
+	if protocolErr.Msg != "" {
+		msg += " " + protocolErr.Msg
 	}
 
-	return wireErrMsg
+	if _, err := fmt.Fprintf(w, "-%s\r\n", msg); err != nil {
+		return err
+	}
+
+	return fmt.Errorf("%s", msg)
 }
 
 func WriteBulk(w io.Writer, s string) error {
@@ -168,11 +169,11 @@ const (
 
 type Reply struct {
 	Type  ReplyType
-	Value string   // simple, bulk
-	Int   int64    // integer
-	Code  Code     // error
-	Msg   string   // error
-	Args  []string // array, push
+	Value string          // simple, bulk
+	Int   int64           // integer
+	Code  chirpError.Code // error
+	Msg   string          // error
+	Args  []string        // array, push
 }
 
 func ReadReply(r *bufio.Reader) (Reply, error) {
@@ -181,7 +182,7 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 		return Reply{}, err
 	}
 	if len(line) == 0 {
-		return Reply{}, ProtocolErrf(CodeProto, "empty reply line")
+		return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "empty reply line")
 	}
 
 	switch line[0] {
@@ -192,11 +193,11 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 		return Reply{Type: SimpleString, Value: line[1:]}, nil
 	case '-':
 		code, msg, _ := strings.Cut(line[1:], " ")
-		return Reply{Type: ErrorReply, Code: Code(code), Msg: msg}, nil
+		return Reply{Type: ErrorReply, Code: chirpError.Code(code), Msg: msg}, nil
 	case ':':
 		n, err := strconv.ParseInt(line[1:], 10, 64)
 		if err != nil {
-			return Reply{}, ProtocolErrf(CodeProto, "bad integer %q", line)
+			return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "bad integer %q", line)
 		}
 		return Reply{Type: IntegerReply, Int: n}, nil
 	case '*', '>':
@@ -208,16 +209,16 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 			return Reply{Type: ArrayReply, Args: args}, nil
 		}
 		if len(args) == 0 || (args[0] == "MSG" && len(args) < 5) {
-			return Reply{}, ProtocolErrf(CodeProto, "malformed push")
+			return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "malformed push")
 		}
 		return Reply{Type: PushMessage, Args: args}, nil
 	default:
-		return Reply{}, ProtocolErrf(CodeProto, "unknown reply type %q", line[0])
+		return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "unknown reply type %q", line[0])
 	}
 }
 
 // IsProtocolError reports whether err is (or wraps) a *ProtocolError.
 func IsProtocolError(err error) bool {
-	var pe *ProtocolError
+	var pe *chirpError.ProtocolError
 	return errors.As(err, &pe)
 }

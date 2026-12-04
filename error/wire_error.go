@@ -1,10 +1,7 @@
-package wire
+package error
 
 import (
-	"errors"
 	"fmt"
-
-	"github.com/dmsRosa6/Chirp/core"
 )
 
 type Code string
@@ -41,7 +38,6 @@ type ProtocolError struct {
 	Fatal bool
 }
 
-// Error implements [error].
 func (e *ProtocolError) Error() string {
 	panic("unimplemented")
 }
@@ -50,23 +46,4 @@ func (e *ProtocolError) ProtocolError() string { return string(e.Code) + ": " + 
 
 func ProtocolErrf(code Code, format string, args ...any) *ProtocolError {
 	return &ProtocolError{Code: code, Msg: fmt.Sprintf(format, args...), Fatal: code.Fatal()}
-}
-
-func toWire(err error) *ProtocolError {
-	var pe *ProtocolError
-	switch {
-	case errors.As(err, &pe):
-		return pe
-	case errors.Is(err, core.ErrTopicExists):
-		return ProtocolErrf(CodeExists, "queue already exists")
-	case errors.Is(err, core.ErrNoTopic):
-		return ProtocolErrf(CodeNoQueue, "no such queue")
-	case errors.Is(err, core.ErrSubInUse):
-		return ProtocolErrf(CodeInUse, "sub id in use")
-	case errors.Is(err, core.ErrNoSub):
-		return ProtocolErrf(CodeNoSub, "no such subscription")
-	default:
-		log.Printf("internal error: %v", err)
-		return ProtocolErrf(CodeErr, "internal error")
-	}
 }

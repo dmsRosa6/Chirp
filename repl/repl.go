@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/dmsRosa6/Chirp/broker"
-	"github.com/dmsRosa6/Chirp/core"
 	"github.com/dmsRosa6/Chirp/grammar"
 	"github.com/dmsRosa6/Chirp/wire"
+	chirpError "github.com/dmsRosa6/Chirp/error"
 )
 
 // Handler runs one validated command. It replies through the session; it
@@ -141,14 +141,14 @@ func Serve(s *broker.Session, r *bufio.Reader) error {
 
 		spec, ok := grammar.Lookup(frame[0])
 		if !ok {
-			if err := s.ErrWithMsg(core.ErrNoCommand, strings.ToUpper(frame[0])); err != nil {
+			if err := s.ErrWithMsg(chirpError.ErrNoCommand, strings.ToUpper(frame[0])); err != nil {
 				return err
 			}
 			continue
 		}
 		args := frame[1:]
 		if len(args) < spec.MinArgs || len(args) > spec.MaxArgs {
-			if err := s.ErrWithMsg(core.ErrBadUsage, spec.Usage); err != nil {
+			if err := s.ErrWithMsg(chirpError.ErrBadUsage, spec.Usage); err != nil {
 				return err
 			}
 			continue
@@ -156,7 +156,7 @@ func Serve(s *broker.Session, r *bufio.Reader) error {
 
 		h, ok := handlers[spec.Name]
 		if !ok {
-			if err := s.ErrWithMsg(core.ErrNotImplemented, spec.Name); err != nil {
+			if err := s.ErrWithMsg(chirpError.ErrNotImplemented, spec.Name); err != nil {
 				return err
 			}
 			continue

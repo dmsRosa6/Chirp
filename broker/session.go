@@ -7,8 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dmsRosa6/Chirp/core"
 	"github.com/dmsRosa6/Chirp/wire"
+
+	chirpError "github.com/dmsRosa6/Chirp/error"
 )
 
 const writeTimeout = 5 * time.Second
@@ -107,11 +108,11 @@ func (s *Session) Simple(str string) error {
 }
 
 func (s *Session) Err(err error) error {
-	return s.reply(func(w io.Writer) error { return wire.WriteError(w, err, false, nil) })
+	return s.reply(func(w io.Writer) error { return wire.WriteError(w, chirpError.ToWire(err)) })
 }
 
 func (s *Session) ErrWithMsg(err error, msg string) error {
-	return s.reply(func(w io.Writer) error { return wire.WriteError(w, err, true, &msg) })
+	return s.reply(func(w io.Writer) error { return wire.WriteError(w, chirpError.ToWireWithMsg(err, msg)) })
 }
 
 func (s *Session) Bulk(str string) error {
@@ -124,7 +125,7 @@ func (s *Session) reply(write func(io.Writer) error) error {
 		return err
 	}
 	if !s.Push(b.Bytes()) {
-		return core.ErrSessionClosed
+		return chirpError.ErrSessionClosed
 	}
 	return nil
 }
@@ -134,10 +135,10 @@ func (s *Session) addSub(sub *Subscription) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return core.ErrSessionClosed
+		return chirpError.ErrSessionClosed
 	}
 	if _, ok := s.subs[sub.ID]; ok {
-		return core.ErrSubInUse
+		return chirpError.ErrSubInUse
 	}
 	s.subs[sub.ID] = sub
 	return nil

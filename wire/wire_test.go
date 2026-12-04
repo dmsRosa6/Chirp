@@ -5,12 +5,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/dmsRosa6/Chirp/core"
+	chirpError "github.com/dmsRosa6/Chirp/error"
 )
-
-func ptr[T any](v T) *T {
-	return &v
-}
 
 func TestRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
@@ -64,19 +60,20 @@ func TestReadReplySimple(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadReply: %v", err)
 	}
-	if reply.Type != SimpleString || reply.Value != "OK" {
-		t.Fatalf("got %+v, want {SimpleString OK}", reply)
+	if reply.Type != SimpleString || reply.Value != "+OK" {
+		t.Fatalf("got %+v, want {+OK}", reply)
 	}
 }
 
 func TestReadReplyError(t *testing.T) {
 	var buf bytes.Buffer
-	WriteError(&buf, core.ErrBadUsage, true, ptr("usage: PUB <subject> <payload>"))
+	protoErr := chirpError.ProtocolErrf(chirpError.CodeBadArg, "usage: PUB <subject> <payload>")
+	WriteError(&buf, protoErr)
 	reply, err := ReadReply(bufio.NewReader(&buf))
 	if err != nil {
 		t.Fatalf("ReadReply: %v", err)
 	}
-	if reply.Type != ErrorReply || reply.Value != "BADARG usage: PUB <subject> <payload>" {
+	if reply.Type != ErrorReply || reply.Code != "BADARG" || reply.Msg != "usage: PUB <subject> <payload>" {
 		t.Fatalf("got %+v", reply)
 	}
 }
@@ -84,7 +81,7 @@ func TestReadReplyError(t *testing.T) {
 func TestReadReplyBulkWithEmbeddedNewline(t *testing.T) {
 	// This is exactly the case a raw bufio.ReadString('\n') on the client
 	// side breaks on: a bulk payload that itself contains a newline.
-	payload := "line one\nline two"
+	payload := "18*line one\nline two"
 	var buf bytes.Buffer
 	WriteBulk(&buf, payload)
 	reply, err := ReadReply(bufio.NewReader(&buf))

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dmsRosa6/Chirp/wire"
+	chirpError "github.com/dmsRosa6/Chirp/error"
 )
 
 func newSession(b *Broker) (*Session, *bytes.Buffer) {
@@ -75,7 +76,7 @@ func mustPub(t *testing.T, b *Broker, pattern, payload string) int {
 func TestAddSubject(t *testing.T) {
 	b := NewBroker(Config{})
 	mustAdd(t, b, "foo.bar")
-	if err := b.AddSubject("foo.bar"); !errors.Is(err, ErrSubjectExists) {
+	if err := b.AddSubject("foo.bar"); !errors.Is(err, chirpError.ErrSubjectExists) {
 		t.Fatalf("duplicate: got %v, want ErrSubjectExists", err)
 	}
 	// A path-only node can still be created as a subject of its own.
@@ -90,7 +91,7 @@ func TestSubscribeRequiresExistingSubject(t *testing.T) {
 	s, _ := newSession(b)
 	defer s.Close()
 
-	if err := b.Subscribe(s, "nope", "a", ""); !errors.Is(err, ErrNoSuchSubject) {
+	if err := b.Subscribe(s, "nope", "a", ""); !errors.Is(err, chirpError.ErrNoSuchSubject) {
 		t.Fatalf("got %v, want ErrNoSuchSubject", err)
 	}
 	// The failed attempt must not have burned the id.
@@ -156,7 +157,7 @@ func TestPublishNoSuchSubject(t *testing.T) {
 	mustAdd(t, b, "foo.bar")
 
 	for _, p := range []string{"nope", "nope.*", "foo.z*", "foo.bar.deeper"} {
-		if _, err := b.Publish(p, "x"); !errors.Is(err, ErrNoSuchSubject) {
+		if _, err := b.Publish(p, "x"); !errors.Is(err, chirpError.ErrNoSuchSubject) {
 			t.Errorf("Publish(%q): got %v, want ErrNoSuchSubject", p, err)
 		}
 	}
@@ -177,7 +178,7 @@ func TestSubIDsAreScopedPerSession(t *testing.T) {
 	mustSub(t, b, s1, "foo", "sub1")
 	mustSub(t, b, s2, "foo", "sub1") // same id, different session: fine
 
-	if err := b.Subscribe(s1, "bar", "sub1", ""); !errors.Is(err, ErrSubIDInUse) {
+	if err := b.Subscribe(s1, "bar", "sub1", ""); !errors.Is(err, chirpError.ErrSubIDInUse) {
 		t.Fatalf("duplicate id: got %v, want ErrSubIDInUse", err)
 	}
 }
@@ -189,7 +190,7 @@ func TestUnsubscribe(t *testing.T) {
 	defer s.Close()
 	mustSub(t, b, s, "foo", "a")
 
-	if err := b.Unsubscribe(s, "nope"); !errors.Is(err, ErrNoSuchSubscription) {
+	if err := b.Unsubscribe(s, "nope"); !errors.Is(err, chirpError.ErrNoSuchSubscription) {
 		t.Fatalf("unknown id: got %v, want ErrNoSuchSubscription", err)
 	}
 	if err := b.Unsubscribe(s, "a"); err != nil {
@@ -227,7 +228,7 @@ func TestCloseRemovesSubscriptionsButKeepsSubjects(t *testing.T) {
 	if n := b.SubjectCount(); n != 2 {
 		t.Fatalf("SubjectCount = %d, want 2 (subjects outlive subscribers)", n)
 	}
-	if err := b.Subscribe(s, "foo", "c", ""); !errors.Is(err, ErrSessionClosed) {
+	if err := b.Subscribe(s, "foo", "c", ""); !errors.Is(err, chirpError.ErrSessionClosed) {
 		t.Fatalf("Subscribe on closed session: got %v, want ErrSessionClosed", err)
 	}
 	// Emptied groups are removed too.
@@ -262,7 +263,7 @@ func TestDropSubject(t *testing.T) {
 	if err := b.DropSubject("foo"); err != nil {
 		t.Fatalf("DropSubject: %v", err)
 	}
-	if err := b.DropSubject("foo"); !errors.Is(err, ErrNoSuchSubject) {
+	if err := b.DropSubject("foo"); !errors.Is(err, chirpError.ErrNoSuchSubject) {
 		t.Fatalf("second drop: got %v, want ErrNoSuchSubject", err)
 	}
 	if n := b.SubscriptionCount(); n != 1 {
@@ -271,13 +272,13 @@ func TestDropSubject(t *testing.T) {
 	if n := b.SubjectCount(); n != 1 {
 		t.Fatalf("SubjectCount = %d, want 1", n)
 	}
-	if _, err := b.Publish("foo", "x"); !errors.Is(err, ErrNoSuchSubject) {
+	if _, err := b.Publish("foo", "x"); !errors.Is(err, chirpError.ErrNoSuchSubject) {
 		t.Fatalf("publish to dropped subject: got %v", err)
 	}
 
 	// Dropped subscriptions are gone from the sessions too: ids are free,
 	// and the old ones can't be unsubscribed.
-	if err := b.Unsubscribe(s1, "a"); !errors.Is(err, ErrNoSuchSubscription) {
+	if err := b.Unsubscribe(s1, "a"); !errors.Is(err, chirpError.ErrNoSuchSubscription) {
 		t.Fatalf("Unsubscribe of dropped sub: got %v, want ErrNoSuchSubscription", err)
 	}
 	mustSub(t, b, s2, "bar", "g") // reuses the freed id
@@ -312,7 +313,7 @@ func TestDropOnlyAffectsThatSubject(t *testing.T) {
 	if got := mustPub(t, b, "a.b", "x"); got != 1 {
 		t.Fatalf("a.b delivered %d, want 1", got)
 	}
-	if _, err := b.Publish("a", "x"); !errors.Is(err, ErrNoSuchSubject) {
+	if _, err := b.Publish("a", "x"); !errors.Is(err, chirpError.ErrNoSuchSubject) {
 		t.Fatalf("a should be gone, got %v", err)
 	}
 	if got := mustPub(t, b, "a.*", "x"); got != 1 {
