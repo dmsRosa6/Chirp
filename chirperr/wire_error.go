@@ -1,8 +1,6 @@
-package error
+package chirperr
 
-import (
-	"fmt"
-)
+import "fmt"
 
 type Code string
 
@@ -23,7 +21,8 @@ const (
 	CodeForbidden Code = "FORBIDDEN"
 )
 
-// Fatal is the default for a code: the server sends the ProtocolError, then closes.
+// Fatal reports whether the server should close the connection
+// after sending an error with this code.
 func (c Code) Fatal() bool {
 	switch c {
 	case CodeProto, CodeLimit, CodeVersion, CodeSlow:
@@ -38,11 +37,7 @@ type ProtocolError struct {
 	Fatal bool
 }
 
-func (e *ProtocolError) Error() string {
-	panic("unimplemented")
-}
-
-func (e *ProtocolError) ProtocolError() string { return string(e.Code) + ": " + e.Msg }
+func (e *ProtocolError) Error() string { return string(e.Code) + ": " + e.Msg }
 
 func ProtocolErrf(code Code, format string, args ...any) *ProtocolError {
 	return &ProtocolError{Code: code, Msg: fmt.Sprintf(format, args...), Fatal: code.Fatal()}

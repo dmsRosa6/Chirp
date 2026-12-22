@@ -1,123 +1,138 @@
 package grammar
 
 import (
-	"sort"
 	"strings"
 
-	"github.com/dmsRosa6/Chirp/model"
+	chirpError "github.com/dmsRosa6/Chirp/chirperr"
+	"github.com/dmsRosa6/Chirp/limits"
+)
+
+type State uint8
+
+const (
+	StateNew State = iota
+	StateReady
+	StateAuthed
 )
 
 type Spec struct {
-	Name        string // canonical (upper-case) command name
-	MinArgs     int    // min arguments required after the name
-	MaxArgs     int    // max arguments required after the name
-	Usage       string // shown to the user on a bad call
-	Params      []string
-	Optional    []string
-	Description string
+	Name     string
+	Args     int
+	Usage    string
+	Requires State
+	MaxLens  []int
 }
 
-type Command struct {
-	Name        string   `json:"command"`
-	Description string   `json:"description"`
-	Params      []string `json:"parameters,omitempty"`
-	Optional    []string `json:"optional,omitempty"`
-}
-
-var Commands = map[string]Spec{
-	"PING": {
-		Name:        "PING",
-		MinArgs:     0,
-		MaxArgs:     0,
-		Usage:       "PING",
-		Description: "Check whether the broker is responsive.",
+var commands = map[Command]Spec{
+	Chirp: {
+		Name:     "CHIRP",
+		Args:     1,
+		Usage:    "CHIRP <version>",
+		Requires: StateNew,
+		MaxLens:  []int{8},
 	},
-	"HELP": {
-		Name:        "HELP",
-		MinArgs:     0,
-		MaxArgs:     0,
-		Usage:       "HELP",
-		Description: "Display available commands and their usage.",
+	Login: {
+		Name:     "LOGIN",
+		Args:     2,
+		Usage:    "LOGIN <user> <password>",
+		Requires: StateReady,
+		MaxLens:  []int{limits.MaxUserLen, limits.MaxPassLen},
 	},
-	"PUB": {
-		Name:        "PUB",
-		MinArgs:     2,
-		MaxArgs:     2,
-		Usage:       "PUB <pattern> <payload>",
-		Description: "Publish a message to subscribers matching a subject pattern.",
-		Params:      []string{"pattern", "payload"},
+	Ping: {
+		Name:     "PING",
+		Args:     0,
+		Usage:    "PING",
+		Requires: StateReady,
 	},
-	"CHANNEL": {
-		Name:        "CHANNEL",
-		MinArgs:     1,
-		MaxArgs:     1,
-		Usage:       "CHANNEL <subject>",
-		Description: "Inspect a subject and its associated subscriptions.",
-		Params:      []string{"subject"},
+	Create: {
+		Name:     "CREATE",
+		Args:     1,
+		Usage:    "CREATE <topic>",
+		Requires: StateAuthed,
+		MaxLens:  []int{limits.MaxTopicLen},
 	},
-	"DROP": {
-		Name:        "DROP",
-		MinArgs:     1,
-		MaxArgs:     1,
-		Usage:       "DROP <subject>",
-		Description: "Remove a subject and its associated subscriptions.",
-		Params:      []string{"subject"},
+	Exists: {
+		Name:     "EXISTS",
+		Args:     1,
+		Usage:    "EXISTS <topic>",
+		Requires: StateAuthed,
+		MaxLens:  []int{limits.MaxTopicLen},
 	},
-	"SUB": {
-		Name:        "SUB",
-		MinArgs:     2,
-		MaxArgs:     3,
-		Usage:       "SUB <subject> <sub_id> [group_id]",
-		Description: "Subscribe to a subject, optionally as part of a group.",
-		Params:      []string{"subject", "sub_id"},
-		Optional:    []string{"group_id"},
+	Pub: {
+		Name:     "PUB",
+		Args:     2,
+		Usage:    "PUB <topic> <payload>",
+		Requires: StateAuthed,
+		MaxLens:  []int{limits.MaxTopicLen, limits.MaxPayload},
 	},
-	"UNSUB": {
-		Name:        "UNSUB",
-		MinArgs:     1,
-		MaxArgs:     1,
-		Usage:       "UNSUB <sub_id>",
-		Description: "Remove an existing subscription.",
-		Params:      []string{"sub_id"},
+	Sub: {
+		Name:     "SUB",
+		Args:     2,
+		Usage:    "SUB <pattern> <sub_id>",
+		Requires: StateAuthed,
+		MaxLens:  []int{limits.MaxTopicLen, limits.MaxSubIDLen},
 	},
-	"GET": {
-		Name:        "GET",
-		MinArgs:     1,
-		MaxArgs:     1,
-		Usage:       "GET <subject>",
-		Description: "Retrieve subscriptions matching a subject.",
-		Params:      []string{"subject"},
+	Unsub: {
+		Name:     "UNSUB",
+		Args:     1,
+		Usage:    "UNSUB <sub_id>",
+		Requires: StateAuthed,
+		MaxLens:  []int{limits.MaxSubIDLen},
 	},
 }
 
-func Lookup(name string) (Spec, bool) {
-	spec, ok := Commands[strings.ToUpper(name)]
-	return spec, ok
-}
+var commandNames = func() map[string]Command {
+	names := make(map[string]Command, len(commands))
 
-func GetCommands() []model.Command {
-	names := make([]string, 0, len(Commands))
-	for name := range Commands {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	commands := make([]model.Command, 0, len(names))
-	for _, name := range names {
-		spec := Commands[name]
-
-		commands = append(commands, model.Command{
-			Name:        spec.Name,
-			Description: spec.Description,
-			Params:      spec.Params,
-			Optional:    spec.Optional,
-		})
+	for cmd, spec := range commands {
+		names[spec.Name] = cmd
 	}
 
-	return commands
+	return names
+}()
+
+func Lookup(name string) (Command, Spec, bool) {
+	if len(name) > limits.MaxCommandLen {
+		return 0, Spec{}, false
+	}
+
+	cmd, ok := commandNames[strings.ToUpper(name)]
+	if !ok {
+		return 0, Spec{}, false
+	}
+
+	spec, ok := commands[cmd]
+	return cmd, spec, ok
+}
+
+func (s Spec) Check(args []string) error {
+	if len(args) != s.Args {
+		return chirpError.ProtocolErrf(
+			chirpError.CodeBadArg,
+			"usage: %s",
+			s.Usage,
+		)
+	}
+
+	for i, arg := range args {
+		if i < len(s.MaxLens) && s.MaxLens[i] > 0 && len(arg) > s.MaxLens[i] {
+			return chirpError.ProtocolErrf(
+				chirpError.CodeBadArg,
+				"argument %d too long (max %d bytes)",
+				i+1,
+				s.MaxLens[i],
+			)
+		}
+	}
+
+	return nil
+}
+
+func (s Spec) Allowed(st State) bool {
+	return st >= s.Requires
 }
 
 const (
-	SubjectDelimiter = "."
-	SubjectWildcard  = "*"
+	TopicDelimiter = "."
+	TopicWildcard  = "*"
 )

@@ -2,115 +2,79 @@ package repl
 
 import (
 	"bufio"
-	"encoding/json"
 	"strings"
 
 	"github.com/dmsRosa6/Chirp/broker"
+	chirpError "github.com/dmsRosa6/Chirp/chirperr"
 	"github.com/dmsRosa6/Chirp/grammar"
 	"github.com/dmsRosa6/Chirp/wire"
-	chirpError "github.com/dmsRosa6/Chirp/error"
 )
 
-// Handler runs one validated command. It replies through the session; it
-// never writes to the socket. A returned error ends the connection.
 type Handler func(s *broker.Session, args []string) error
 
 var handlers = map[string]Handler{
-	"PING":    handlePing,
-	"HELP":    handleHelp,
-	"CHANNEL": handleChannel,
-	"DROP":    handleDrop,
-	"GET":     handleGet,
-	"PUB":     handlePub,
-	"SUB":     handleSub,
-	"UNSUB":   handleUnsub,
+	"PING":   handlePing,
+	"CREATE": handleCreate,
+	"EXISTS": handleExists,
+	"PUB":    handlePub,
+	"SUB":    handleSub,
+	"UNSUB":  handleUnsub,
 }
 
 func handlePing(s *broker.Session, args []string) error {
 	return s.Simple("PONG")
 }
 
-func handleHelp(s *broker.Session, args []string) error {
-	b, err := json.MarshalIndent(grammar.GetCommands(), "", "  ")
-	if err != nil {
+// CREATE <topic>: create a topic. Topics must exist before anyone can SUB to
+// them or PUB to them.
+func handleCreate(s *broker.Session, args []string) error {
+	topic := args[0]
+	if err := grammar.ValidateTopic(topic); err != nil {
 		return s.Err(err)
 	}
-	return s.Bulk(string(b))
-}
-
-// CHANNEL <subject>: create a subject. Subjects must exist before anyone can
-// SUB to them or PUB to them.
-func handleChannel(s *broker.Session, args []string) error {
-	subject := args[0]
-	if err := grammar.ValidateSubject(subject); err != nil {
-		return s.Err(err)
-	}
-	if err := s.Broker().AddSubject(subject); err != nil {
+	if err := s.Broker().AddTopic(topic); err != nil {
 		return s.Err(err)
 	}
 	return s.OK()
 }
 
-// DROP <subject>: delete a subject and every subscription on it. Takes a
-// concrete subject on purpose, so a pattern can never wipe several at once.
-func handleDrop(s *broker.Session, args []string) error {
-	subject := args[0]
-	if err := grammar.ValidateSubject(subject); err != nil {
+// EXISTS <topic>: :1 if the topic has been created, :0 if not. A missing
+// topic is an answer, not an error.
+func handleExists(s *broker.Session, args []string) error {
+	topic := args[0]
+	if err := grammar.ValidateTopic(topic); err != nil {
 		return s.Err(err)
 	}
-	if err := s.Broker().DropSubject(subject); err != nil {
-		return s.Err(err)
+	if s.Broker().TopicExists(topic) {
+		return s.Int(1)
 	}
-	return s.OK()
+	return s.Int(0)
 }
 
-// GET <pattern>: describe every subject the pattern covers, as a JSON array.
-func handleGet(s *broker.Session, args []string) error {
-	pattern := args[0]
-	if err := grammar.ValidatePattern(pattern); err != nil {
-		return s.Err(err)
-	}
-	info, err := s.Broker().Get(pattern)
-	if err != nil {
-		return s.Err(err)
-	}
-	b, err := json.MarshalIndent(info, "", "  ")
-	if err != nil {
-		return s.Err(err)
-	}
-	return s.Bulk(string(b))
-}
-
-// PUB <pattern> <payload>: publish to every existing subject the pattern
-// covers. A pattern that covers nothing is an error (likely a typo).
+// PUB <topic> <payload>: publish to one existing topic. A topic that does
+// not exist is an error (likely a typo). No subscribers is fine: the message
+// is dropped.
 func handlePub(s *broker.Session, args []string) error {
-	pattern, payload := args[0], args[1]
-	if err := grammar.ValidatePattern(pattern); err != nil {
+	topic, payload := args[0], args[1]
+	if err := grammar.ValidateTopic(topic); err != nil {
 		return s.Err(err)
 	}
-	if _, err := s.Broker().Publish(pattern, payload); err != nil {
+	if _, err := s.Broker().Publish(topic, payload); err != nil {
 		return s.Err(err)
 	}
 	return s.OK()
 }
 
-// SUB <subject> <sub_id> [group_id]: attach to one existing subject.
+// SUB <pattern> <sub_id>: attach to every existing topic the pattern matches.
 func handleSub(s *broker.Session, args []string) error {
-	subject, subID := args[0], args[1]
-	var groupID string
-	if len(args) == 3 {
-		groupID = args[2]
-		if err := grammar.ValidateGroupID(groupID); err != nil {
-			return s.Err(err)
-		}
-	}
-	if err := grammar.ValidateSubject(subject); err != nil {
+	pattern, subID := args[0], args[1]
+	if err := grammar.ValidatePattern(pattern); err != nil {
 		return s.Err(err)
 	}
 	if err := grammar.ValidateSubID(subID); err != nil {
 		return s.Err(err)
 	}
-	if err := s.Broker().Subscribe(s, subject, subID, groupID); err != nil {
+	if err := s.Broker().Subscribe(s, pattern, subID); err != nil {
 		return s.Err(err)
 	}
 	return s.OK()
@@ -147,9 +111,10 @@ func Serve(s *broker.Session, r *bufio.Reader) error {
 			continue
 		}
 		args := frame[1:]
-		if len(args) < spec.MinArgs || len(args) > spec.MaxArgs {
-			if err := s.ErrWithMsg(chirpError.ErrBadUsage, spec.Usage); err != nil {
-				return err
+		if err := spec.Check(args); err != nil {
+			// Check returns a BADARG protocol error, which Err sends as is.
+			if werr := s.Err(err); werr != nil {
+				return werr
 			}
 			continue
 		}

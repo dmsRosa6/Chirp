@@ -3,40 +3,12 @@ package wire
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
-	chirpError "github.com/dmsRosa6/Chirp/error"
+	chirpError "github.com/dmsRosa6/Chirp/chirperr"
 )
-
-const (
-	MaxArgs                       = 50
-	MaxBulkLen                    = 1 << 20 // 1 MiB
-	ArrayPrefix            byte   = '*'
-	PushPrefix             byte   = '>'
-)
-
-func WriteCommand(w io.Writer, args ...string) error {
-	return writeArray(w, ArrayPrefix, args)
-}
-
-func WritePushMessage(w io.Writer, subID, subject, msgID, payload string) error {
-	return writeArray(w, PushPrefix, []string{"MSG", subID, subject, msgID, payload})
-}
-
-func writeArray(w io.Writer, prefix byte, args []string) error {
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "%c%d\r\n", prefix, len(args))
-	for _, a := range args {
-		fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(a), a)
-	}
-
-	_, err := io.WriteString(w, b.String())
-	return err
-}
 
 func ReadCommand(r *bufio.Reader) ([]string, error) {
 	line, err := readLine(r)
@@ -48,35 +20,42 @@ func ReadCommand(r *bufio.Reader) ([]string, error) {
 		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "expected '%c', got %q", ArrayPrefix, line)
 	}
 
-	if line[0:1] == "*0" {
+	tokens, err := readArray(r, line, MaxCommandArgs)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(tokens) == 0 {
 		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "empty command")
 	}
 
-	return readArray(r, line)
+	return tokens, nil
 }
 
 // readArray parses an array whose "*<n>" header line has already been read.
-func readArray(r *bufio.Reader, header string) ([]string, error) {
+func readArray(r *bufio.Reader, header string, maxArgs int) ([]string, error) {
 	n, err := strconv.Atoi(header[1:])
 	if err != nil || n < 0 {
 		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "bad array length %q", header)
 	}
-	if n > MaxArgs {
-		return nil, chirpError.ProtocolErrf(chirpError.CodeProto, "too many arguments (%d, max %d)", n, MaxArgs)
+	if n > maxArgs {
+		return nil, chirpError.ProtocolErrf(chirpError.CodeLimit, "too many arguments (%d, max %d)", n, maxArgs)
 	}
 
 	args := make([]string, 0, n)
+	budget := MaxReadBulkLen
 	for i := 0; i < n; i++ {
-		s, err := readBulk(r)
+		s, err := readBulk(r, budget)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, s)
+		budget -= len(s)
 	}
 	return args, nil
 }
 
-func readBulk(r *bufio.Reader) (string, error) {
+func readBulk(r *bufio.Reader, budget int) (string, error) {
 	head, err := readLine(r)
 	if err != nil {
 		return "", err
@@ -84,18 +63,19 @@ func readBulk(r *bufio.Reader) (string, error) {
 	if len(head) == 0 || head[0] != '$' {
 		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "expected '$', got %q", head)
 	}
-	return readBulkBody(r, head)
+	return readBulkBody(r, head, budget)
 }
 
 // readBulkBody reads the payload for a "$<n>" header that is already consumed.
-func readBulkBody(r *bufio.Reader, head string) (string, error) {
+func readBulkBody(r *bufio.Reader, head string, budget int) (string, error) {
 	size, err := strconv.Atoi(head[1:])
 	if err != nil || size < 0 {
 		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "bad bulk length %q", head)
 	}
-	if size > MaxBulkLen {
-		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "bulk too large (%d bytes, max %d)", size, MaxBulkLen)
+	if size > budget {
+		return "", chirpError.ProtocolErrf(chirpError.CodeLimit, "message too large (max %d)", MaxReadBulkLen)
 	}
+
 	buf := make([]byte, size+2) // payload + trailing \r\n
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return "", err
@@ -120,60 +100,6 @@ func readLine(r *bufio.Reader) (string, error) {
 		return "", chirpError.ProtocolErrf(chirpError.CodeProto, "line not terminated by CRLF")
 	}
 	return string(line[:len(line)-2]), nil
-}
-
-func WriteOK(w io.Writer) error { return WriteSimple(w, "+OK") }
-
-func WriteNull(w io.Writer) error { return WriteSimple(w, "+NULL") }
-
-func WriteInteger(w io.Writer, n int64) error {
-	_, err := fmt.Fprintf(w, ":%d\r\n", n)
-	return err
-}
-
-func WriteSimple(w io.Writer, s string) error {
-	_, err := fmt.Fprintf(w, "+%s\r\n", s)
-	return err
-}
-
-func WriteError(w io.Writer, protocolErr *chirpError.ProtocolError) error {
-	msg := string(protocolErr.Code)
-
-	if protocolErr.Msg != "" {
-		msg += " " + protocolErr.Msg
-	}
-
-	if _, err := fmt.Fprintf(w, "-%s\r\n", msg); err != nil {
-		return err
-	}
-
-	return fmt.Errorf("%s", msg)
-}
-
-func WriteBulk(w io.Writer, s string) error {
-	_, err := fmt.Fprintf(w, "$%d\r\n%s\r\n", len(s), s)
-	return err
-}
-
-type ReplyType int
-
-const (
-	SimpleString ReplyType = iota
-	ErrorReply
-	BulkString
-	IntegerReply
-	NullReply
-	ArrayReply
-	PushMessage
-)
-
-type Reply struct {
-	Type  ReplyType
-	Value string          // simple, bulk
-	Int   int64           // integer
-	Code  chirpError.Code // error
-	Msg   string          // error
-	Args  []string        // array, push
 }
 
 func ReadReply(r *bufio.Reader) (Reply, error) {
@@ -201,7 +127,12 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 		}
 		return Reply{Type: IntegerReply, Int: n}, nil
 	case '*', '>':
-		args, err := readArray(r, line)
+		isPush := line[0] == '>'
+		maxArgs := MaxCommandArgs
+		if isPush {
+			maxArgs = MaxArgs
+		}
+		args, err := readArray(r, line, maxArgs)
 		if err != nil {
 			return Reply{}, err
 		}
@@ -212,13 +143,13 @@ func ReadReply(r *bufio.Reader) (Reply, error) {
 			return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "malformed push")
 		}
 		return Reply{Type: PushMessage, Args: args}, nil
+	case '$':
+		s, err := readBulkBody(r, line, MaxReadBulkLen)
+		if err != nil {
+			return Reply{}, err
+		}
+		return Reply{Type: BulkString, Value: s}, nil
 	default:
 		return Reply{}, chirpError.ProtocolErrf(chirpError.CodeProto, "unknown reply type %q", line[0])
 	}
-}
-
-// IsProtocolError reports whether err is (or wraps) a *ProtocolError.
-func IsProtocolError(err error) bool {
-	var pe *chirpError.ProtocolError
-	return errors.As(err, &pe)
 }

@@ -1,72 +1,64 @@
 package grammar
 
 import (
-	"errors"
-	"fmt"
 	"strings"
+
+	chirpError "github.com/dmsRosa6/Chirp/chirperr"
+	"github.com/dmsRosa6/Chirp/limits"
 )
 
-const (
-	MaxSubjectLen = 255
-	MaxSubIDLen   = 64
-	MaxGroupIdLen = 64
-)
+// Every validation failure is a BADARG protocol error, so the dispatch loop
+// can send it to the client as is. A plain error would reach the client as
+// "internal error".
+func badArg(format string, args ...any) error {
+	return chirpError.ProtocolErrf(chirpError.CodeBadArg, format, args...)
+}
 
-// ValidateSubject checks a concrete subject (what PUB takes): dot-separated
-// tokens, no empty tokens, no wildcard.
-func ValidateSubject(s string) error { return validate(s, false) }
+// ValidateTopic checks a concrete topic (what CREATE, EXISTS and PUB take):
+// dot-separated tokens, no empty tokens, no wildcard.
+func ValidateTopic(s string) error { return validate(s, false) }
 
-// ValidatePattern checks what SUB takes: a subject, except that the last
-// token may end in the wildcard.
+// ValidatePattern checks what SUB takes: a topic, except that the
+// last token may end in the wildcard.
 func ValidatePattern(s string) error { return validate(s, true) }
 
 // ValidateSubID checks a subscription id chosen by the client.
 func ValidateSubID(id string) error {
 	if id == "" {
-		return errors.New("sub id is empty")
+		return badArg("sub id is empty")
 	}
-	if len(id) > MaxSubIDLen {
-		return fmt.Errorf("sub id too long (max %d bytes)", MaxSubIDLen)
+	if len(id) > limits.MaxSubIDLen {
+		return badArg("sub id too long (max %d bytes)", limits.MaxSubIDLen)
 	}
 	return nil
 }
 
-// ValidateGroupID checks a group id chosen by the client.
-func ValidateGroupID(id string) error {
-	if id == "" {
-		return errors.New("group id is empty")
-	}
-	if len(id) > MaxGroupIdLen {
-		return fmt.Errorf("group id too long (max %d bytes)", MaxGroupIdLen)
-	}
-	return nil
-}
 func validate(s string, allowWildcard bool) error {
 	if s == "" {
-		return errors.New("subject is empty")
+		return badArg("topic is empty")
 	}
-	if len(s) > MaxSubjectLen {
-		return fmt.Errorf("subject too long (max %d bytes)", MaxSubjectLen)
+	if len(s) > limits.MaxTopicLen {
+		return badArg("topic too long (max %d bytes)", limits.MaxTopicLen)
 	}
 
-	tokens := strings.Split(s, SubjectDelimiter)
+	tokens := strings.Split(s, TopicDelimiter)
 	for i, tok := range tokens {
 		if tok == "" {
-			return errors.New("subject has an empty token")
+			return badArg("topic has an empty token")
 		}
 		body := tok
-		if strings.HasSuffix(tok, SubjectWildcard) {
+		if strings.HasSuffix(tok, TopicWildcard) {
 			if !allowWildcard {
-				return errors.New("wildcard not allowed here")
+				return badArg("wildcard not allowed here")
 			}
 			if i != len(tokens)-1 {
-				return errors.New("wildcard is only allowed in the last token")
+				return badArg("wildcard is only allowed in the last token")
 			}
-			body = strings.TrimSuffix(tok, SubjectWildcard)
+			body = strings.TrimSuffix(tok, TopicWildcard)
 		}
 		for _, r := range body {
 			if !allowedRune(r) {
-				return fmt.Errorf("invalid character %q in subject", r)
+				return badArg("invalid character %q in topic", r)
 			}
 		}
 	}
