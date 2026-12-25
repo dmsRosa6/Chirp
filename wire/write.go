@@ -35,7 +35,7 @@ func WriteOK(w io.Writer) error { return WriteSimple(w, "OK") }
 
 func WriteNull(w io.Writer) error { return WriteSimple(w, "NULL") }
 
-func WriteInteger(w io.Writer, n int64) error {
+func WriteInteger(w io.Writer, n int) error {
 	_, err := fmt.Fprintf(w, ":%d\r\n", n)
 	return err
 }

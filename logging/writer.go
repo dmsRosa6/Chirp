@@ -3,35 +3,39 @@ package logging
 import (
 	"bufio"
 	"fmt"
+	"os"
 )
 
 func (l *Logger) runWriter() {
-	defer close(l.writerDone)
+	defer close(l.done)
 
-	writer := bufio.NewWriter(l.options.Output)
+	w := bufio.NewWriter(l.options.Output)
 
-	for msg := range l.writer {
-		_, err := fmt.Fprintf(
-			writer,
-			"[%s] [%s] [%s] %s\n",
+	for msg := range l.queue {
+		_, err := fmt.Fprintf(w, "[%s] [%s] [%s] %s\n",
 			msg.Timestamp.Format("2006-01-02 15:04:05.000"),
-			msg.NodeID,
-			msg.Level,
-			msg.Text,
-		)
+			msg.NodeID, msg.Level, msg.Text)
+		l.keep(err)
 
-		if err != nil {
-			l.setWriterError(err)
+		// Caught up, so make the output visible now.
+		if len(l.queue) == 0 {
+			l.keep(w.Flush())
 		}
 	}
 
-	if err := writer.Flush(); err != nil {
-		l.setWriterError(err)
-	}
+	l.keep(w.Flush())
 
-	if syncer, ok := l.options.Output.(interface{ Sync() error }); ok {
-		if err := syncer.Sync(); err != nil {
-			l.setWriterError(err)
-		}
+	// Sync fails on terminals and pipes, so skip the standard streams.
+	if l.options.Output == os.Stdout || l.options.Output == os.Stderr {
+		return
+	}
+	if s, ok := l.options.Output.(interface{ Sync() error }); ok {
+		l.keep(s.Sync())
+	}
+}
+
+func (l *Logger) keep(err error) {
+	if l.err == nil {
+		l.err = err
 	}
 }

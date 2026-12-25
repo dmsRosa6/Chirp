@@ -11,7 +11,7 @@ var wireCodes = []struct {
 	code Code
 }{
 	{ErrTopicExists, CodeExists},
-	{ErrNoTopic, CodeNoQueue},
+	{ErrNoTopic, CodeNoTopic},
 	{ErrSubInUse, CodeInUse},
 	{ErrNoSub, CodeNoSub},
 	{ErrNoCommand, CodeUnknown},

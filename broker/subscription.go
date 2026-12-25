@@ -2,34 +2,38 @@ package broker
 
 import (
 	"bytes"
+	"strings"
 
+	"github.com/dmsRosa6/Chirp/grammar"
 	"github.com/dmsRosa6/Chirp/wire"
 )
 
-// Subscription is one SUB call: a session-scoped id attached to one existing
-// subject, optionally as a member of a group on that subject.
+// / Subscription is one SUB call.
 type Subscription struct {
 	ID      string
-	Subject string
-	Group   string // empty for a plain subscription
-	Session *Session
+	Target  string // a topic, or a pattern ending in the wildcard
+	session *Session
 }
 
-// subKey identifies a subscription inside the broker. Ids are only unique
-// per session, so the session id is part of the key.
+// subKey identifies a subscription in the broker, since ids are only unique
+// within a session.
 type subKey struct {
 	session uint64
 	id      string
 }
 
 func (s *Subscription) key() subKey {
-	return subKey{session: s.Session.id, id: s.ID}
+	return subKey{session: s.session.id, id: s.ID}
 }
 
-// deliver frames the message for this subscription and queues it on the
-// session. It never blocks; a session that can't keep up is disconnected.
+func (s *Subscription) isPattern() bool {
+	return strings.HasSuffix(s.Target, grammar.TopicWildcard)
+}
+
+// deliver queues the message on the session without blocking.
 func (s *Subscription) deliver(msg Message) {
 	var b bytes.Buffer
-	wire.WritePushMessage(&b, s.ID, msg.Subject, msg.MsgId.String(), msg.Body)
-	s.Session.Push(b.Bytes())
+	// Writing to a bytes.Buffer cannot fail.
+	_ = wire.WritePushMessage(&b, s.ID, msg.Topic, msg.ID.String(), msg.Body)
+	s.session.push(b.Bytes())
 }

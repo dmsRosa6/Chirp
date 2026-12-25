@@ -2,10 +2,12 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"strings"
 
+	"github.com/dmsRosa6/Chirp/logging"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -26,7 +28,8 @@ type Config struct {
 }
 
 type Server struct {
-	Port int `yaml:"port"`
+	Host string `yaml:"host"` // empty means all interfaces
+	Port int    `yaml:"port"`
 }
 
 type Auth struct {
@@ -56,10 +59,15 @@ func Defaults() *Config {
 	}
 }
 
+// Load reads the config at path on top of the defaults. A missing or empty
+// file means "use the defaults"; an unreadable or invalid one is an error.
 func Load(path string) (*Config, error) {
 	cfg := Defaults()
 
 	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
@@ -67,7 +75,7 @@ func Load(path string) (*Config, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 
-	if err := decoder.Decode(cfg); err != nil {
+	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("decoding config: %w", err)
 	}
 
@@ -87,10 +95,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("node ID cannot be empty")
 	}
 
-	switch LogLevel(strings.ToLower(string(c.Node.LogsLevel))) {
-	case LogLevelDebug, LogLevelInfo, LogLevelWarn, LogLevelError:
-	default:
-		return fmt.Errorf("invalid log level: %q", c.Node.LogsLevel)
+	if _, err := logging.ParseLevel(string(c.Node.LogsLevel)); err != nil {
+		return err
 	}
 
 	return nil

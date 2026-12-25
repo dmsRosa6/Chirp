@@ -28,11 +28,11 @@ func handlePing(s *broker.Session, args []string) error {
 }
 
 func handleHello(s *broker.Session, args []string) error {
-	return s.Simple("")
+	return s.Simple("Hi")
 }
 
 func handleLogin(s *broker.Session, args []string) error {
-	return s.Simple("")
+	return s.Simple("Logged in")
 }
 
 // CREATE <topic>: create a topic. Topics must exist before anyone can SUB to

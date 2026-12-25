@@ -1,11 +1,11 @@
 package broker
 
-import "uuid"
+import "github.com/dmsRosa6/Chirp/uuid"
 
-// Message is one publish, as seen by the broker.
 type Message struct {
 	Subject string
+	Topic   string
 	Body    string
-	Time    int64 // unix nanoseconds, set by the broker on publish
-	MsgId   uuid.UUID
+	Time    int64
+	ID      uuid.UUID
 }

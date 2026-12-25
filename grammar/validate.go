@@ -18,8 +18,8 @@ func badArg(format string, args ...any) error {
 // dot-separated tokens, no empty tokens, no wildcard.
 func ValidateTopic(s string) error { return validate(s, false) }
 
-// ValidatePattern checks what SUB takes: a topic, except that the
-// last token may end in the wildcard.
+// ValidatePattern checks what SUB takes: a topic, except that the last token
+// may be the wildcard on its own. "foo.*" means everything under foo.
 func ValidatePattern(s string) error { return validate(s, true) }
 
 // ValidateSubID checks a subscription id chosen by the client.
@@ -46,17 +46,16 @@ func validate(s string, allowWildcard bool) error {
 		if tok == "" {
 			return badArg("topic has an empty token")
 		}
-		body := tok
-		if strings.HasSuffix(tok, TopicWildcard) {
+		if tok == TopicWildcard {
 			if !allowWildcard {
 				return badArg("wildcard not allowed here")
 			}
 			if i != len(tokens)-1 {
-				return badArg("wildcard is only allowed in the last token")
+				return badArg("wildcard is only allowed as the last token")
 			}
-			body = strings.TrimSuffix(tok, TopicWildcard)
+			continue
 		}
-		for _, r := range body {
+		for _, r := range tok {
 			if !allowedRune(r) {
 				return badArg("invalid character %q in topic", r)
 			}

@@ -2,133 +2,91 @@ package broker
 
 import (
 	"fmt"
-	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"uuid"
 
-	"github.com/dmsRosa6/Chirp/core"
-	"github.com/dmsRosa6/Chirp/data_structs"
+	"github.com/dmsRosa6/Chirp/chirperr"
 	"github.com/dmsRosa6/Chirp/grammar"
-	"github.com/dmsRosa6/Chirp/model"
+	"github.com/dmsRosa6/Chirp/uuid"
 )
 
-// DefaultOutBuffer is how many frames may wait to be written to one session
-// before it counts as a slow consumer.
-const DefaultOutBuffer = 256
-
-// Config tunes the broker. Zero values mean defaults.
-type Config struct {
-	OutBuffer int
-}
-
-// Broker owns every subject and routes publishes to their subscribers.
+// Broker owns the topics and routes publishes to subscribers.
 //
-// Subjects are created and dropped explicitly. They live in a trie keyed by
-// their concrete path; SUB attaches to exactly one existing subject, while
-// PUB (and GET) take a pattern that is resolved against the subjects that
-// exist at that moment.
-//
-// All state is guarded by one lock (mu). The trie and the entries inside it
-// have no locks of their own.
+// Topics are created explicitly. A subscription is either to one existing
+// topic, or to a pattern such as "foo.*", which covers every topic under
+// "foo", including ones created later.
 type Broker struct {
 	cfg    Config
 	nextID atomic.Uint64
 
-	mu       sync.RWMutex // guards trie, subjects and count
-	trie     *data_structs.Trie[*subjectEntry]
-	subjects int
-	count    int
+	// mu guards topics and patterns. Lock order: Broker.mu, then Session.mu.
+	mu       sync.RWMutex
+	topics   map[string]map[subKey]*Subscription
+	patterns map[subKey]*Subscription
 }
 
 func NewBroker(cfg Config) *Broker {
 	if cfg.OutBuffer <= 0 {
 		cfg.OutBuffer = DefaultOutBuffer
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = nopLogger{}
+	}
 	return &Broker{
-		cfg:  cfg,
-		trie: data_structs.NewTrie[*subjectEntry](grammar.SubjectDelimiter, grammar.SubjectWildcard),
+		cfg:      cfg,
+		topics:   make(map[string]map[subKey]*Subscription),
+		patterns: make(map[subKey]*Subscription),
 	}
 }
 
-// AddSubject creates a subject. The caller is expected to have validated it
-// as a concrete subject.
-func (b *Broker) AddSubject(subject string) error {
+// SkipAuth reports whether sessions may skip LOGIN.
+func (b *Broker) SkipAuth() bool { return b.cfg.SkipAuth }
+
+// AddTopic creates a topic. The name must already be validated.
+func (b *Broker) AddTopic(topic string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if _, ok := b.trie.FindOne(subject); ok {
-		return fmt.Errorf("%w: %s", core.ErrTopicExists, subject)
+	if _, ok := b.topics[topic]; ok {
+		return fmt.Errorf("%w: %s", chirperr.ErrTopicExists, topic)
 	}
-	b.trie.Add(subject, newSubjectEntry(subject))
-	b.subjects++
+	b.topics[topic] = make(map[subKey]*Subscription)
 	return nil
 }
 
-// DropSubject deletes a subject and every subscription attached to it. The
-// affected sessions stay connected; their sub ids become free again. Other
-// subjects, including ones nested under this one ("a" vs "a.b"), are untouched.
-func (b *Broker) DropSubject(subject string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	e, ok := b.trie.FindOne(subject)
-	if !ok {
-		return fmt.Errorf("%w: %s", core.ErrNoTopic, subject)
-	}
-	entry := *e
-
-	// Lock order is always broker.mu then session.mu (Subscribe does the same).
-	for _, sub := range entry.all(nil) {
-		sub.Session.dropSub(sub)
-	}
-	b.count -= entry.size()
-	b.subjects--
-	b.trie.Remove(subject)
-	return nil
-}
-
-// Get describes every subject the pattern covers, sorted by name.
-func (b *Broker) Get(pattern string) ([]model.Subject, error) {
+// TopicExists reports whether the topic has been created.
+func (b *Broker) TopicExists(topic string) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	entries := b.trie.Match(pattern)
-	if len(entries) == 0 {
-		return nil, fmt.Errorf("%w: %s", core.ErrNoTopic, pattern)
-	}
-
-	out := make([]model.Subject, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, e.snapshot())
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
-	return out, nil
+	_, ok := b.topics[topic]
+	return ok
 }
 
-// Subscribe attaches the session to an existing subject under subID,
-// optionally as a member of groupID. The caller is expected to have
-// validated the subject and both ids.
-func (b *Broker) Subscribe(s *Session, subject, subID, groupID string) error {
+// Subscribe registers the session under subID, to a topic or a pattern. Both
+// must already be validated. A topic must exist; a pattern need not match
+// anything yet.
+func (b *Broker) Subscribe(s *Session, target, subID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	e, ok := b.trie.FindOne(subject)
-	if !ok {
-		return fmt.Errorf("%w: %s", core.ErrNoTopic, subject)
+	sub := &Subscription{ID: subID, Target: target, session: s}
+	if !sub.isPattern() {
+		if _, ok := b.topics[target]; !ok {
+			return fmt.Errorf("%w: %s", chirperr.ErrNoTopic, target)
+		}
 	}
-
-	sub := &Subscription{ID: subID, Subject: subject, Group: groupID, Session: s}
 	if err := s.addSub(sub); err != nil {
 		return err
 	}
-	if err := (*e).add(sub); err != nil {
-		s.takeSub(subID) // undo the session side so the id isn't leaked
-		return err
-	}
 
-	b.count++
+	if sub.isPattern() {
+		b.patterns[sub.key()] = sub
+	} else {
+		b.topics[target][sub.key()] = sub
+	}
 	return nil
 }
 
@@ -139,86 +97,91 @@ func (b *Broker) Unsubscribe(s *Session, subID string) error {
 
 	sub, ok := s.takeSub(subID)
 	if !ok {
-		return core.ErrNoTopic
+		return chirperr.ErrNoSub
 	}
-	b.detachLocked(sub)
+	b.removeLocked(sub)
 	return nil
 }
 
-// Publish delivers the payload to the subscribers of every subject the
-// pattern covers and returns how many deliveries that was. Each message
-// carries the concrete subject it was delivered for, not the pattern.
-//
-// It fails with ErrNoSuchSubject if the pattern covers no subject at all; a
-// subject with no subscribers is fine. Delivery never blocks.
-func (b *Broker) Publish(pattern, payload string) (int, error) {
-	now := time.Now().UnixNano()
-
-	type delivery struct {
-		sub *Subscription
-		msg Message
+// Publish sends the payload to everyone subscribed to the topic, directly or
+// through a pattern, and returns the number of deliveries. A topic without
+// subscribers is fine. Publish never waits for a subscriber.
+func (b *Broker) Publish(topic, payload string) (int, error) {
+	targets, err := b.targets(topic)
+	if err != nil {
+		return 0, err
 	}
-	var out []delivery
 
-	// Snapshot under the lock, deliver outside it: Push may close a slow
-	// session, which takes the lock again.
+	msg := Message{
+		Topic: topic,
+		Body:  payload,
+		Time:  time.Now().UnixNano(),
+		ID:    uuid.NewV7(),
+	}
+	// Outside the lock: delivering may close a slow session, which locks mu.
+	for _, sub := range targets {
+		sub.deliver(msg)
+	}
+	return len(targets), nil
+}
+
+// targets takes a snapshot of who should receive a publish to topic.
+func (b *Broker) targets(topic string) ([]*Subscription, error) {
 	b.mu.RLock()
-	entries := b.trie.Match(pattern)
-	if len(entries) == 0 {
-		b.mu.RUnlock()
-		return 0, fmt.Errorf("%w: %s", core.ErrNoTopic, pattern)
+	defer b.mu.RUnlock()
+
+	exact, ok := b.topics[topic]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", chirperr.ErrNoTopic, topic)
 	}
-	var targets []*Subscription
-	for _, e := range entries {
-		messageId := uuid.NewV7()
-		msg := Message{Subject: e.subject, Body: payload, Time: now, MsgId: messageId}
-		targets = e.targets(targets[:0])
-		for _, sub := range targets {
-			out = append(out, delivery{sub: sub, msg: msg})
+
+	out := make([]*Subscription, 0, len(exact))
+	for _, sub := range exact {
+		out = append(out, sub)
+	}
+	for _, sub := range b.patterns {
+		prefix := strings.TrimSuffix(sub.Target, grammar.TopicWildcard)
+		if strings.HasPrefix(topic, prefix) {
+			out = append(out, sub)
 		}
 	}
-	b.mu.RUnlock()
+	return out, nil
+}
 
-	for _, d := range out {
-		d.sub.deliver(d.msg)
-	}
-	return len(out), nil
+// TopicCount is the number of topics.
+func (b *Broker) TopicCount() int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.topics)
 }
 
 // SubscriptionCount is the number of live subscriptions across all sessions.
 func (b *Broker) SubscriptionCount() int {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.count
-}
 
-// SubjectCount is the number of subjects that exist.
-func (b *Broker) SubjectCount() int {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.subjects
-}
-
-// detachAll removes subscriptions of a closing session.
-func (b *Broker) detachAll(subs []*Subscription) {
-	if len(subs) == 0 {
-		return
+	n := len(b.patterns)
+	for _, subs := range b.topics {
+		n += len(subs)
 	}
+	return n
+}
+
+// detach removes the subscriptions of a closing session.
+func (b *Broker) detach(subs map[string]*Subscription) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
 	for _, sub := range subs {
-		b.detachLocked(sub)
+		b.removeLocked(sub)
 	}
 }
 
-// detachLocked must be called with b.mu held for writing. Subjects stay
-// after their last subscriber leaves; only DropSubject removes them.
-func (b *Broker) detachLocked(sub *Subscription) {
-	e, ok := b.trie.FindOne(sub.Subject)
-	if !ok {
-		return // subject was dropped; DropSubject already did the accounting
+// removeLocked must be called with mu held for writing.
+func (b *Broker) removeLocked(sub *Subscription) {
+	if sub.isPattern() {
+		delete(b.patterns, sub.key())
+		return
 	}
-	if (*e).remove(sub) {
-		b.count--
-	}
+	delete(b.topics[sub.Target], sub.key())
 }

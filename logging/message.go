@@ -1,6 +1,10 @@
 package logging
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 type Level uint8
 
@@ -35,4 +39,14 @@ type Message struct {
 
 func (l Level) IsCritical() bool {
 	return l >= Error
+}
+
+// ParseLevel converts a config string such as "info" into a Level.
+func ParseLevel(s string) (Level, error) {
+	for l := Debug; l <= Error; l++ {
+		if strings.EqualFold(s, l.String()) {
+			return l, nil
+		}
+	}
+	return Info, fmt.Errorf("invalid log level: %q", s)
 }

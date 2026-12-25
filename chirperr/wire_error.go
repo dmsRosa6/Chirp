@@ -13,7 +13,7 @@ const (
 	CodeAuth      Code = "AUTH"
 	CodeVersion   Code = "VERSION"
 	CodeLimit     Code = "LIMIT"
-	CodeNoQueue   Code = "NOQUEUE"
+	CodeNoTopic   Code = "NOTOPIC"
 	CodeExists    Code = "EXISTS"
 	CodeInUse     Code = "INUSE"
 	CodeNoSub     Code = "NOSUB"

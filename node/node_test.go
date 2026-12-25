@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dmsRosa6/Chirp/config"
+	"github.com/dmsRosa6/Chirp/logging"
 	"github.com/dmsRosa6/Chirp/wire"
 )
 
@@ -23,9 +25,20 @@ func startNode(t *testing.T) (*Node, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := New(ln.Addr())
-	go n.Serve(ln)
-	t.Cleanup(func() { ln.Close() })
+
+	logger := logging.New(logging.Options{})
+	n := New(config.Defaults(), logger)
+
+	done := make(chan error, 1)
+	go func() { done <- n.Serve(ln) }()
+
+	t.Cleanup(func() {
+		ln.Close()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+		logger.Close()
+	})
 	return n, ln.Addr().String()
 }
 
@@ -232,31 +245,6 @@ func TestGroupMembersCompete(t *testing.T) {
 	}
 	if got != msgs {
 		t.Fatalf("group received %d messages, want %d (one member each)", got, msgs)
-	}
-}
-
-func TestDisconnectRemovesSubscriptionsButNotSubjects(t *testing.T) {
-	n, addr := startNode(t)
-	a := dial(t, addr)
-	a.ok("CHANNEL", "foo")
-	a.ok("CHANNEL", "bar")
-	a.ok("SUB", "foo", "s1")
-	a.ok("SUB", "bar", "s2")
-	if got := n.broker.SubscriptionCount(); got != 2 {
-		t.Fatalf("SubscriptionCount = %d, want 2", got)
-	}
-
-	a.conn.Close()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for n.broker.SubscriptionCount() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("SubscriptionCount = %d, want 0 after disconnect", n.broker.SubscriptionCount())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := n.broker.SubjectCount(); got != 2 {
-		t.Fatalf("SubjectCount = %d, want 2 (subjects are explicit, they outlive clients)", got)
 	}
 }
 
