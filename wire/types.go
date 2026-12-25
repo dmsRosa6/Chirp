@@ -15,6 +15,7 @@ const (
 	PushPrefix             byte = '>'
 	ErrorCodeReplyPrefix   byte = '-'
 	SuccessCodeReplyPrefix byte = '+'
+	ProtocolVersion             = "0.1.0"
 )
 
 type ReplyType int

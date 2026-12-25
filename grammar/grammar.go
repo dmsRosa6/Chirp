@@ -1,135 +1,45 @@
 package grammar
 
 import (
-	"strings"
-
-	chirpError "github.com/dmsRosa6/Chirp/chirperr"
-	"github.com/dmsRosa6/Chirp/limits"
+	"github.com/dmsRosa6/Chirp/chirperr"
+	"github.com/dmsRosa6/Chirp/state"
 )
 
-type State uint8
-
-const (
-	StateNew State = iota
-	StateReady
-	StateAuthed
-)
-
+// Spec describes one command. Args is the exact number of arguments after
+// the command name. Anything beyond it is rejected: v1 has no options.
 type Spec struct {
-	Name     string
-	Args     int
-	Usage    string
-	Requires State
-	MaxLens  []int
+	Name     string      // canonical (upper-case) wire name
+	Args     int         // exact number of arguments after the name
+	Usage    string      // shown to the client on a bad call
+	Requires state.State // minimum connection state to run the command
+	MaxLens  []int       // max bytes per argument, by position (0 or missing: no cap)
 }
 
-var commands = map[Command]Spec{
-	Chirp: {
-		Name:     "CHIRP",
-		Args:     1,
-		Usage:    "CHIRP <version>",
-		Requires: StateNew,
-		MaxLens:  []int{8},
-	},
-	Login: {
-		Name:     "LOGIN",
-		Args:     2,
-		Usage:    "LOGIN <user> <password>",
-		Requires: StateReady,
-		MaxLens:  []int{limits.MaxUserLen, limits.MaxPassLen},
-	},
-	Ping: {
-		Name:     "PING",
-		Args:     0,
-		Usage:    "PING",
-		Requires: StateReady,
-	},
-	Create: {
-		Name:     "CREATE",
-		Args:     1,
-		Usage:    "CREATE <topic>",
-		Requires: StateAuthed,
-		MaxLens:  []int{limits.MaxTopicLen},
-	},
-	Exists: {
-		Name:     "EXISTS",
-		Args:     1,
-		Usage:    "EXISTS <topic>",
-		Requires: StateAuthed,
-		MaxLens:  []int{limits.MaxTopicLen},
-	},
-	Pub: {
-		Name:     "PUB",
-		Args:     2,
-		Usage:    "PUB <topic> <payload>",
-		Requires: StateAuthed,
-		MaxLens:  []int{limits.MaxTopicLen, limits.MaxPayload},
-	},
-	Sub: {
-		Name:     "SUB",
-		Args:     2,
-		Usage:    "SUB <pattern> <sub_id>",
-		Requires: StateAuthed,
-		MaxLens:  []int{limits.MaxTopicLen, limits.MaxSubIDLen},
-	},
-	Unsub: {
-		Name:     "UNSUB",
-		Args:     1,
-		Usage:    "UNSUB <sub_id>",
-		Requires: StateAuthed,
-		MaxLens:  []int{limits.MaxSubIDLen},
-	},
-}
-
-var commandNames = func() map[string]Command {
-	names := make(map[string]Command, len(commands))
-
-	for cmd, spec := range commands {
-		names[spec.Name] = cmd
-	}
-
-	return names
-}()
-
-func Lookup(name string) (Command, Spec, bool) {
-	if len(name) > limits.MaxCommandLen {
-		return 0, Spec{}, false
-	}
-
-	cmd, ok := commandNames[strings.ToUpper(name)]
-	if !ok {
-		return 0, Spec{}, false
-	}
-
-	spec, ok := commands[cmd]
-	return cmd, spec, ok
-}
-
+// Check validates the argument count and the size of each argument. args
+// excludes the command name. The error is a BADARG protocol error that is
+// safe to send to the client.
 func (s Spec) Check(args []string) error {
 	if len(args) != s.Args {
-		return chirpError.ProtocolErrf(
-			chirpError.CodeBadArg,
-			"usage: %s",
-			s.Usage,
-		)
+		return chirperr.ProtocolErrf(chirperr.CodeBadArg, "usage: %s", s.Usage)
 	}
-
-	for i, arg := range args {
-		if i < len(s.MaxLens) && s.MaxLens[i] > 0 && len(arg) > s.MaxLens[i] {
-			return chirpError.ProtocolErrf(
-				chirpError.CodeBadArg,
-				"argument %d too long (max %d bytes)",
-				i+1,
-				s.MaxLens[i],
-			)
+	for i, a := range args {
+		if i < len(s.MaxLens) && s.MaxLens[i] > 0 && len(a) > s.MaxLens[i] {
+			return chirperr.ProtocolErrf(chirperr.CodeBadArg, "argument %d too long (max %d bytes)", i+1, s.MaxLens[i])
 		}
 	}
-
 	return nil
 }
 
-func (s Spec) Allowed(st State) bool {
-	return st >= s.Requires
+// nextStep tells a client in state st what it has to do before it can run
+// commands that need a later state.
+func nextStep(st state.State) string {
+	switch st {
+	case state.New:
+		return "send CHIRP first"
+	case state.Ready:
+		return "login required"
+	}
+	return ""
 }
 
 const (

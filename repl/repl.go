@@ -12,17 +12,27 @@ import (
 
 type Handler func(s *broker.Session, args []string) error
 
-var handlers = map[string]Handler{
-	"PING":   handlePing,
-	"CREATE": handleCreate,
-	"EXISTS": handleExists,
-	"PUB":    handlePub,
-	"SUB":    handleSub,
-	"UNSUB":  handleUnsub,
+var handlers = map[grammar.Command]Handler{
+	grammar.Ping:   handlePing,
+	grammar.Login:  handleLogin,
+	grammar.Chirp:  handleHello,
+	grammar.Create: handleCreate,
+	grammar.Exists: handleExists,
+	grammar.Pub:    handlePub,
+	grammar.Sub:    handleSub,
+	grammar.Unsub:  handleUnsub,
 }
 
 func handlePing(s *broker.Session, args []string) error {
 	return s.Simple("PONG")
+}
+
+func handleHello(s *broker.Session, args []string) error {
+	return s.Simple("")
+}
+
+func handleLogin(s *broker.Session, args []string) error {
+	return s.Simple("")
 }
 
 // CREATE <topic>: create a topic. Topics must exist before anyone can SUB to

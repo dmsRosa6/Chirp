@@ -7,6 +7,7 @@ import (
 
 	chirpError "github.com/dmsRosa6/Chirp/chirperr"
 	"github.com/dmsRosa6/Chirp/limits"
+	"github.com/dmsRosa6/Chirp/state"
 )
 
 func TestLookupKnownCommand(t *testing.T) {
@@ -31,7 +32,7 @@ func TestLookupUnknownCommand(t *testing.T) {
 }
 
 func TestEveryCommandIsWellFormed(t *testing.T) {
-	for cmd, spec := range commands {
+	for cmd, spec := range Commands {
 		if spec.Usage == "" {
 			t.Errorf("%d has no usage string", cmd)
 		}
@@ -93,14 +94,14 @@ func TestAllowed(t *testing.T) {
 
 	table := []struct {
 		spec  Spec
-		state State
+		state state.State
 		want  bool
 	}{
-		{chirp, StateNew, true},
-		{login, StateNew, false},
-		{login, StateReady, true},
-		{pub, StateReady, false},
-		{pub, StateAuthed, true},
+		{chirp, state.New, true},
+		{login, state.New, false},
+		{login, state.Ready, true},
+		{pub, state.Ready, false},
+		{pub, state.Authed, true},
 	}
 
 	for _, c := range table {

@@ -7,9 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dmsRosa6/Chirp/state"
 	"github.com/dmsRosa6/Chirp/wire"
 
-	chirpError "github.com/dmsRosa6/Chirp/error"
+	chirpError "github.com/dmsRosa6/Chirp/chirperr"
 )
 
 const writeTimeout = 5 * time.Second
@@ -22,6 +23,7 @@ const writeTimeout = 5 * time.Second
 type Session struct {
 	id     uint64
 	addr   string
+	state  state.State
 	broker *Broker
 
 	out        chan []byte
