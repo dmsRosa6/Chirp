@@ -2,7 +2,6 @@ package repl
 
 import (
 	"bufio"
-	"strings"
 
 	"github.com/dmsRosa6/Chirp/broker"
 	chirpError "github.com/dmsRosa6/Chirp/chirperr"
@@ -113,9 +112,10 @@ func Serve(s *broker.Session, r *bufio.Reader) error {
 			continue
 		}
 
-		spec, ok := grammar.Lookup(frame[0])
+		command, spec, ok := grammar.Lookup(frame[0])
+
 		if !ok {
-			if err := s.ErrWithMsg(chirpError.ErrNoCommand, strings.ToUpper(frame[0])); err != nil {
+			if err := s.Err(chirpError.ErrNoCommand); err != nil {
 				return err
 			}
 			continue
@@ -129,9 +129,9 @@ func Serve(s *broker.Session, r *bufio.Reader) error {
 			continue
 		}
 
-		h, ok := handlers[spec.Name]
+		h, ok := handlers[command]
 		if !ok {
-			if err := s.ErrWithMsg(chirpError.ErrNotImplemented, spec.Name); err != nil {
+			if err := s.Err(chirpError.ErrNotImplemented); err != nil {
 				return err
 			}
 			continue

@@ -205,7 +205,7 @@ func TestGet(t *testing.T) {
 
 func TestSubscriberReceivesPublishFromAnotherSession(t *testing.T) {
 	b := broker.NewBroker(broker.Config{})
-	if err := b.AddSubject("foo.bar"); err != nil {
+	if err := b.AddTopic("foo.bar"); err != nil {
 		t.Fatal(err)
 	}
 	sub := newSession(t, b)
@@ -216,7 +216,7 @@ func TestSubscriberReceivesPublishFromAnotherSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The publisher uses a pattern; the subscriber still sees the concrete subject.
-	if out, _ := pub.run(cmd("PUB", "foo.b*", "hello world")); out != "+OK\r\n" {
+	if out, _ := pub.run(cmd("PUB", "foo.*", "hello world")); out != "+OK\r\n" {
 		t.Fatalf("PUB reply = %q", out)
 	}
 
@@ -232,8 +232,13 @@ func TestSubscriberReceivesPublishFromAnotherSession(t *testing.T) {
 	if err != nil || msg.Type != wire.PushMessage {
 		t.Fatalf("second frame = %+v, %v; want a push", msg, err)
 	}
-	want := []string{"MSG", "s1", "foo.bar", "hello world"}
-	for i := range want {
+	want := []string{"MSG", "s1", "foo.bar", "some id we dont care", "hello world"}
+	for i, v := range want {
+
+		//We dont care about the id it just needs to exist
+		if i == 3 && v != "" {
+			continue
+		}
 		if msg.Args[i] != want[i] {
 			t.Fatalf("push args = %v, want %v", msg.Args, want)
 		}

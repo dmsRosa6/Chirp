@@ -1,0 +1,10 @@
+environment: development
+server:
+  host: "127.0.0.1"
+  port: 8080
+auth:
+  skip: true
+node:
+  id: default
+  logs_active: true
+  logs_level: debug

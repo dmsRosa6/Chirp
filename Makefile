@@ -1,4 +1,6 @@
-.PHONY: test vet check run-server run-client
+CONFIG ?= chirp.yaml
+
+.PHONY: test vet check run-server
 
 vet:
 	go vet ./...
@@ -10,7 +12,4 @@ test:
 check: vet test
 
 run-server:
-	go run ./cmd/server
-
-run-client:
-	go run ./cmd/client
+	go run ./cmd/chirpd -config $(CONFIG)
