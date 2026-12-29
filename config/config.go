@@ -28,12 +28,13 @@ type Config struct {
 }
 
 type Server struct {
-	Host string `yaml:"host"` // empty means all interfaces
+	Host string `yaml:"host"`
 	Port int    `yaml:"port"`
 }
 
 type Auth struct {
-	Skip bool `yaml:"skip"`
+	Skip          bool   `yaml:"skip"`
+	UsersFilePath string `yaml:"users_file"`
 }
 
 type Node struct {
@@ -49,7 +50,8 @@ func Defaults() *Config {
 			Port: 8080,
 		},
 		Auth: Auth{
-			Skip: false,
+			Skip:          false,
+			UsersFilePath: "users.yaml",
 		},
 		Node: Node{
 			ID:         "default",
