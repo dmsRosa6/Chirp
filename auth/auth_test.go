@@ -20,7 +20,7 @@ func TestCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a := New(false, path, &logging.Logger{})
+	a, err := New(false, path, &logging.Logger{})
 	if err != nil {
 		t.Fatal(err)
 	}

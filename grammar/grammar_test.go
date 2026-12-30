@@ -132,8 +132,8 @@ func TestValidateTopic(t *testing.T) {
 }
 
 func TestValidatePattern(t *testing.T) {
-	good := []string{"a", "a.*", "a.b*", "*", "a.b.c*"}
-	bad := []string{"a.*.b", "*.a", "a**x", "a.b*c"}
+	good := []string{"a", "a.*", "*", "a.b.*"}
+	bad := []string{"a.*.b", "*.a", "a**x", "a.b*c", "a.b*"}
 
 	for _, s := range good {
 		if err := ValidatePattern(s); err != nil {

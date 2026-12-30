@@ -2,18 +2,21 @@ package broker
 
 import (
 	"errors"
-	"io"
-	"net"
 	"sync"
 	"testing"
 
 	"github.com/dmsRosa6/Chirp/chirperr"
 )
 
-func newSession(t *testing.T, b *Broker) *Session {
-	t.Helper()
-	s := NewSession(b, io.Discard, "test")
-	t.Cleanup(func() { s.Close(); s.Wait() })
+// fake records nothing: these tests only care about the broker's bookkeeping.
+type fake uint64
+
+func (f fake) ID() uint64            { return uint64(f) }
+func (fake) Deliver(string, Message) {}
+
+func newSubscriber(b *Broker) Subscriber {
+	s := fake(b.NextID())
+	b.Register(s)
 	return s
 }
 
@@ -25,8 +28,8 @@ func publish(t *testing.T, b *Broker, topic string, want int) {
 }
 
 func TestPatternCoversEverythingUnder(t *testing.T) {
-	b := NewBroker(Config{})
-	s := newSession(t, b)
+	b := NewBroker()
+	s := newSubscriber(b)
 	if err := b.Subscribe(s, "foo.*", "p"); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +45,8 @@ func TestPatternCoversEverythingUnder(t *testing.T) {
 }
 
 func TestUnsubscribeAndClose(t *testing.T) {
-	b := NewBroker(Config{})
-	s := newSession(t, b)
+	b := NewBroker()
+	s := newSubscriber(b)
 	if err := b.Subscribe(s, "foo", "a"); !errors.Is(err, chirperr.ErrNoTopic) {
 		t.Fatalf("got %v", err)
 	}
@@ -60,43 +63,26 @@ func TestUnsubscribeAndClose(t *testing.T) {
 	if err := b.Unsubscribe(s, "a"); !errors.Is(err, chirperr.ErrNoSub) {
 		t.Fatalf("got %v", err)
 	}
-	s.Close()
-	if n := b.SubscriptionCount(); n != 0 {
-		t.Fatalf("count = %d", n)
-	}
-}
-
-func TestSlowConsumerIsDropped(t *testing.T) {
-	b := NewBroker(Config{OutBuffer: 2})
-	server, client := net.Pipe() // client never reads
-	defer client.Close()
-	s := NewSession(b, server, "slow")
-	b.AddTopic("foo")
-	b.Subscribe(s, "foo", "a")
-	for range 10 {
-		b.Publish("foo", "x")
-	}
-	s.Wait()
+	b.Detach(s)
 	if n := b.SubscriptionCount(); n != 0 {
 		t.Fatalf("count = %d", n)
 	}
 }
 
 func TestConcurrentUse(t *testing.T) {
-	b := NewBroker(Config{})
+	b := NewBroker()
 	b.AddTopic("foo")
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s := NewSession(b, io.Discard, "c")
+			s := newSubscriber(b)
 			b.Subscribe(s, "foo", "a")
 			b.Subscribe(s, "*", "b")
 			b.Publish("foo", "x")
 			b.Unsubscribe(s, "a")
-			s.Close()
-			s.Wait()
+			b.Detach(s)
 		}()
 	}
 	wg.Wait()

@@ -1,4 +1,5 @@
-package broker
+// Package session handles the outgoing side of one client connection.
+package session
 
 import (
 	"bytes"
@@ -7,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dmsRosa6/Chirp/broker"
 	"github.com/dmsRosa6/Chirp/chirperr"
 	"github.com/dmsRosa6/Chirp/state"
 	"github.com/dmsRosa6/Chirp/wire"
@@ -14,12 +16,32 @@ import (
 
 const writeTimeout = 5 * time.Second
 
+// DefaultOutBuffer is how many frames may wait to be written to one session
+// before it counts as a slow consumer.
+const DefaultOutBuffer = 255
+
+// Logger is what a session logs to. *logging.Logger satisfies it.
+type Logger interface {
+	Warn(message string)
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Warn(string) {}
+
+// Config tunes a session. The zero value is usable.
+type Config struct {
+	OutBuffer int
+	Logger    Logger // nil means no logging
+}
+
 // Session is one client connection. Replies and pushed messages all go
 // through one channel to one writer goroutine, so frames never interleave.
 type Session struct {
 	id     uint64
 	addr   string
-	broker *Broker
+	broker *broker.Broker
+	logger Logger
 	conn   io.Writer
 
 	state state.State // used only by the connection's read loop
@@ -29,49 +51,57 @@ type Session struct {
 	writerDone chan struct{} // closed when the writer has exited
 	closeOnce  sync.Once
 	slow       atomic.Bool
-
-	mu     sync.Mutex // guards subs and closed
-	subs   map[string]*Subscription
-	closed bool
 }
 
-// NewSession starts the writer goroutine, which owns w from now on and closes
-// it on exit if it is an io.Closer.
-func NewSession(b *Broker, w io.Writer, addr string) *Session {
+// New registers a session with the broker and starts its writer goroutine,
+// which owns w from now on and closes it on exit if it is an io.Closer.
+func New(b *broker.Broker, w io.Writer, addr string, cfg Config) *Session {
+	if cfg.OutBuffer <= 0 {
+		cfg.OutBuffer = DefaultOutBuffer
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = nopLogger{}
+	}
 	s := &Session{
-		id:         b.nextID.Add(1),
+		id:         b.NextID(),
 		addr:       addr,
 		broker:     b,
+		logger:     cfg.Logger,
 		conn:       w,
-		out:        make(chan []byte, b.cfg.OutBuffer),
+		out:        make(chan []byte, cfg.OutBuffer),
 		done:       make(chan struct{}),
 		writerDone: make(chan struct{}),
-		subs:       make(map[string]*Subscription),
 	}
+	b.Register(s)
 	go s.writeLoop()
 	return s
 }
 
+// ID implements broker.Subscriber.
+func (s *Session) ID() uint64 { return s.id }
+
+// Deliver implements broker.Subscriber. It queues the message without blocking.
+func (s *Session) Deliver(subID string, msg broker.Message) {
+	var b bytes.Buffer
+	// Writing to a bytes.Buffer cannot fail.
+	_ = wire.WritePushMessage(&b, subID, msg.Topic, msg.ID.String(), msg.Body)
+	s.push(b.Bytes())
+}
+
 func (s *Session) Addr() string              { return s.addr }
-func (s *Session) Broker() *Broker           { return s.broker }
+func (s *Session) Broker() *broker.Broker    { return s.broker }
 func (s *Session) State() state.State        { return s.state }
 func (s *Session) SetState(next state.State) { s.state = next }
 
 // Wait blocks until the writer has exited. Call it after Close.
 func (s *Session) Wait() { <-s.writerDone }
 
-// Close removes the session's subscriptions and lets the writer flush what is
-// already queued. It is safe to call more than once.
+// Close detaches from the broker and lets the writer flush what is already
+// queued. It is safe to call more than once.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
-		s.mu.Lock()
-		s.closed = true
-		subs := s.subs
-		s.subs = nil
-		s.mu.Unlock()
-
 		close(s.done)
-		s.broker.detach(subs)
+		s.broker.Detach(s)
 	})
 }
 
@@ -120,7 +150,7 @@ func (s *Session) push(frame []byte) bool {
 		return true
 	default:
 		if s.slow.CompareAndSwap(false, true) {
-			s.broker.cfg.Logger.Warn("disconnecting slow consumer " + s.addr)
+			s.logger.Warn("disconnecting slow consumer " + s.addr)
 			s.closeConn() // unblocks the writer and the reader
 			s.Close()
 		}
@@ -132,29 +162,6 @@ func (s *Session) closeConn() {
 	if c, ok := s.conn.(io.Closer); ok {
 		c.Close()
 	}
-}
-
-func (s *Session) addSub(sub *Subscription) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.closed {
-		return chirperr.ErrSessionClosed
-	}
-	if _, ok := s.subs[sub.ID]; ok {
-		return chirperr.ErrSubInUse
-	}
-	s.subs[sub.ID] = sub
-	return nil
-}
-
-func (s *Session) takeSub(id string) (*Subscription, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	sub, ok := s.subs[id]
-	delete(s.subs, id)
-	return sub, ok
 }
 
 func (s *Session) writeLoop() {

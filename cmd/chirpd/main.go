@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"net"
 	"os"
@@ -11,7 +12,7 @@ import (
 
 	"github.com/dmsRosa6/Chirp/config"
 	"github.com/dmsRosa6/Chirp/logging"
-	"github.com/dmsRosa6/Chirp/node"
+	"github.com/dmsRosa6/Chirp/server"
 )
 
 func main() {
@@ -21,13 +22,17 @@ func main() {
 }
 
 func run() error {
-	cfg, err := config.Load("chirp.yaml")
+	path := flag.String("config", "chirp.yaml", "config file")
+	flag.Parse()
+
+	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
 	}
 
-	if len(os.Args) > 1 {
-		host, port, err := net.SplitHostPort(os.Args[1])
+	// An optional host:port argument overrides the file.
+	if flag.NArg() > 0 {
+		host, port, err := net.SplitHostPort(flag.Arg(0))
 		if err != nil {
 			return err
 		}
@@ -54,5 +59,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return node.New(cfg, logger).Start(ctx)
+	srv, err := server.New(cfg, logger)
+	if err != nil {
+		return err
+	}
+	return srv.Start(ctx)
 }

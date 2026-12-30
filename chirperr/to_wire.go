@@ -16,6 +16,8 @@ var wireCodes = []struct {
 	{ErrNoSub, CodeNoSub},
 	{ErrNoCommand, CodeUnknown},
 	{ErrBadUsage, CodeBadArg},
+	{ErrNotImplemented, CodeUnknown},
+	{ErrSessionClosed, CodeErr},
 }
 
 // ToWire converts err into the error to send to the client.

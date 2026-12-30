@@ -16,20 +16,21 @@ type Authenticator struct {
 	dummy    StoredUser //Just to run becrypt and dont let quick responses be catched as a not found user
 }
 
-func New(skipAuth bool, filename string, log *logging.Logger) *Authenticator {
+// New loads the users file, unless auth is skipped.
+func New(skipAuth bool, filename string, log *logging.Logger) (*Authenticator, error) {
+	filename = strings.TrimSpace(filename)
 
-	filename = strings.Trim(filename, " ")
-
-	users, err := LoadUsers(filename)
-
-	if err != nil {
-		msg := fmt.Sprintf("error loading users. err=%s", err)
-		log.Error(msg)
+	var users map[string]StoredUser
+	if !skipAuth {
+		var err error
+		if users, err = LoadUsers(filename); err != nil {
+			return nil, fmt.Errorf("loading users: %w", err)
+		}
 	}
-	dummy, err := bcrypt.GenerateFromPassword([]byte("dummy"), bcrypt.DefaultCost)
 
+	dummy, err := bcrypt.GenerateFromPassword([]byte("dummy"), bcrypt.DefaultCost)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	return &Authenticator{
@@ -38,7 +39,7 @@ func New(skipAuth bool, filename string, log *logging.Logger) *Authenticator {
 		users:    users,
 		log:      log,
 		dummy:    StoredUser{string(dummy)},
-	}
+	}, nil
 }
 
 func (a *Authenticator) Required() bool { return !a.skipAuth }

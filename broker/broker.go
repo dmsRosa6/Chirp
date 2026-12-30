@@ -1,3 +1,5 @@
+// Package broker keeps the topics and subscriptions and routes messages
+// between subscribers.
 package broker
 
 import (
@@ -18,31 +20,22 @@ import (
 // topic, or to a pattern such as "foo.*", which covers every topic under
 // "foo", including ones created later.
 type Broker struct {
-	cfg    Config
 	nextID atomic.Uint64
 
-	// mu guards topics and patterns. Lock order: Broker.mu, then Session.mu.
-	mu       sync.RWMutex
-	topics   map[string]map[subKey]*Subscription
-	patterns map[subKey]*Subscription
+	// mu guards the maps below.
+	mu          sync.RWMutex
+	subscribers map[uint64]map[string]*Subscription // by subscriber, then sub id
+	topics      map[string]map[subKey]*Subscription
+	patterns    map[subKey]*Subscription
 }
 
-func NewBroker(cfg Config) *Broker {
-	if cfg.OutBuffer <= 0 {
-		cfg.OutBuffer = DefaultOutBuffer
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = nopLogger{}
-	}
+func NewBroker() *Broker {
 	return &Broker{
-		cfg:      cfg,
-		topics:   make(map[string]map[subKey]*Subscription),
-		patterns: make(map[subKey]*Subscription),
+		subscribers: make(map[uint64]map[string]*Subscription),
+		topics:      make(map[string]map[subKey]*Subscription),
+		patterns:    make(map[subKey]*Subscription),
 	}
 }
-
-// SkipAuth reports whether sessions may skip LOGIN.
-func (b *Broker) SkipAuth() bool { return b.cfg.SkipAuth }
 
 // AddTopic creates a topic. The name must already be validated.
 func (b *Broker) AddTopic(topic string) error {
@@ -65,22 +58,28 @@ func (b *Broker) TopicExists(topic string) bool {
 	return ok
 }
 
-// Subscribe registers the session under subID, to a topic or a pattern. Both
+// Subscribe adds a subscription under subID, to a topic or a pattern. Both
 // must already be validated. A topic must exist; a pattern need not match
 // anything yet.
-func (b *Broker) Subscribe(s *Session, target, subID string) error {
+func (b *Broker) Subscribe(s Subscriber, target, subID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	sub := &Subscription{ID: subID, Target: target, session: s}
+	sub := &Subscription{ID: subID, Target: target, subscriber: s}
 	if !sub.isPattern() {
 		if _, ok := b.topics[target]; !ok {
 			return fmt.Errorf("%w: %s", chirperr.ErrNoTopic, target)
 		}
 	}
-	if err := s.addSub(sub); err != nil {
-		return err
+	// A detached subscriber must not be added back.
+	own, ok := b.subscribers[s.ID()]
+	if !ok {
+		return chirperr.ErrSessionClosed
 	}
+	if _, ok := own[subID]; ok {
+		return chirperr.ErrSubInUse
+	}
+	own[subID] = sub
 
 	if sub.isPattern() {
 		b.patterns[sub.key()] = sub
@@ -90,15 +89,16 @@ func (b *Broker) Subscribe(s *Session, target, subID string) error {
 	return nil
 }
 
-// Unsubscribe removes the session's subscription with this id.
-func (b *Broker) Unsubscribe(s *Session, subID string) error {
+// Unsubscribe removes the subscriber's subscription with this id.
+func (b *Broker) Unsubscribe(s Subscriber, subID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	sub, ok := s.takeSub(subID)
+	sub, ok := b.subscribers[s.ID()][subID]
 	if !ok {
 		return chirperr.ErrNoSub
 	}
+	delete(b.subscribers[s.ID()], subID)
 	b.removeLocked(sub)
 	return nil
 }
@@ -118,9 +118,9 @@ func (b *Broker) Publish(topic, payload string) (int, error) {
 		Time:  time.Now().UnixNano(),
 		ID:    uuid.NewV7(),
 	}
-	// Outside the lock: delivering may close a slow session, which locks mu.
+	// Outside the lock: delivering may detach a slow subscriber, which locks mu.
 	for _, sub := range targets {
-		sub.deliver(msg)
+		sub.subscriber.Deliver(sub.ID, msg)
 	}
 	return len(targets), nil
 }
@@ -165,16 +165,6 @@ func (b *Broker) SubscriptionCount() int {
 		n += len(subs)
 	}
 	return n
-}
-
-// detach removes the subscriptions of a closing session.
-func (b *Broker) detach(subs map[string]*Subscription) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	for _, sub := range subs {
-		b.removeLocked(sub)
-	}
 }
 
 // removeLocked must be called with mu held for writing.
